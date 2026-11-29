@@ -16,6 +16,8 @@ Firmware thực hiện đồng thời:
      `0x001E` với 3 thanh ghi (N/P/K), sau đó ghép thành một lần đo.
 4. Phát JSON bằng BLE Nordic UART, đúng profile Sensor App đang hỗ trợ.
 5. Gửi dữ liệu qua Wi-Fi lên Durian Smart Farm mỗi 5 phút.
+6. Giữ tối đa 30 ngày mẫu lịch sử trong flash và tự gửi bù theo thứ tự khi
+   Wi-Fi/Internet trở lại.
 
 ## 1. Phần mềm cần cài
 
@@ -209,3 +211,34 @@ chỉ là bộ chia nguồn.
 
 Các giá trị địa chỉ và bản đồ mặc định nằm trong `main/gateway_config.h`;
 địa chỉ cảm biến mặc định là `0x01`, baudrate là `9600 8N1`.
+
+## 8. Lưu dữ liệu khi mất mạng
+
+- Gateway lưu một mẫu lịch sử mỗi chu kỳ gửi Wi-Fi hiện tại (mặc định 5 phút),
+  không lưu từng lần đọc Modbus 2 giây hoặc dữ liệu demo BLE.
+- Mẫu được ghi vào phân vùng flash riêng 1 MiB; cấu hình Wi-Fi/API key trong
+  NVS vẫn nằm ở phân vùng cũ.
+- Hàng đợi giữ tối đa 30 ngày theo chu kỳ lấy mẫu. Khi vượt giới hạn, mẫu cũ
+  nhất bị loại để chừa chỗ cho mẫu mới.
+- Khi có Internet, gateway gửi mẫu cũ trước; chỉ đánh dấu đã gửi sau khi API
+  xác nhận. Mỗi mẫu có ID ổn định để lần gửi lại không tạo bản ghi trùng.
+- Thời điểm đo gốc được đồng bộ qua NTP và giữ trong hàng đợi. Nếu gateway chưa
+  đồng bộ được giờ trước khi bị mất mạng, máy chủ sẽ dùng thời điểm nhận mẫu
+  thay cho thời điểm đo chưa xác định.
+- Bộ nhớ flash giữ hàng đợi qua lần khởi động lại. Mất điện thì cảm biến không
+  thể tạo mẫu mới trong lúc tắt nguồn; các mẫu đã lưu vẫn còn.
+
+Sau khi cập nhật bảng phân vùng, hãy xóa cấu hình build cũ trên máy tính rồi
+build và nạp lại như mục 3. Không dùng `idf.py erase-flash` nếu muốn giữ Wi-Fi,
+API key và các mẫu đang chờ gửi; lệnh đó xóa toàn bộ flash.
+
+Kiểm thử định dạng bản ghi queue trên máy tính có `g++`:
+
+```bash
+g++ -std=c++17 tests/sample_spool_record_test.cpp -o /tmp/sample-spool-test
+/tmp/sample-spool-test
+g++ -std=c++17 -I tests/stubs -I main main/sample_spool.cpp \
+  tests/sample_spool_host_stubs.cpp tests/sample_spool_test.cpp \
+  -o /tmp/sample-spool-queue-test
+/tmp/sample-spool-queue-test
+```

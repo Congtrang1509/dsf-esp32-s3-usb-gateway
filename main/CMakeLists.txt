@@ -1,7 +1,7 @@
 idf_component_register(
-  SRCS "main.cpp"
+  SRCS "main.cpp" "sample_spool.cpp"
   INCLUDE_DIRS "."
   EMBED_FILES "provisioning-bg.jpg"
   REQUIRES esp_wifi esp_event esp_netif nvs_flash esp_http_client esp_http_server
-           mbedtls
+           mbedtls spi_flash esp_hw_support lwip
 )

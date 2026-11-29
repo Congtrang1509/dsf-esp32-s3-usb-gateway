@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <ctime>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -17,6 +18,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_sntp.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
@@ -32,6 +34,7 @@
 #include "usb/vcp_ftdi.h"
 
 #include "gateway_config.h"
+#include "sample_spool.h"
 
 extern "C" {
 extern const uint8_t provisioning_bg_start[] asm("_binary_provisioning_bg_jpg_start");
@@ -57,6 +60,7 @@ constexpr char NVS_NAMESPACE[] = "dsf_gateway";
 constexpr char NVS_WIFI_SSID[] = "wifi_ssid";
 constexpr char NVS_WIFI_PASSWORD[] = "wifi_password";
 constexpr char NVS_API_KEY[] = "api_key";
+constexpr char NVS_SAMPLE_SEQUENCE[] = "sample_seq";
 constexpr gpio_num_t SETUP_BUTTON_GPIO = GPIO_NUM_0;
 
 struct SensorReading {
@@ -95,6 +99,10 @@ SemaphoreHandle_t cdc_mutex = nullptr;
 SemaphoreHandle_t reading_mutex = nullptr;
 EventGroupHandle_t wifi_events = nullptr;
 httpd_handle_t provisioning_server = nullptr;
+dsf_sample_spool::SampleSpool sample_spool;
+uint32_t sample_sequence = 0;
+bool sntp_started = false;
+bool sample_spool_ready = false;
 
 cdc_acm_dev_hdl_t cdc_device = nullptr;
 NimBLECharacteristic *ble_tx_characteristic = nullptr;
@@ -143,6 +151,43 @@ bool save_provisioning_config(const ProvisioningConfig &config) {
   if (error == ESP_OK) error = nvs_commit(handle);
   nvs_close(handle);
   return error == ESP_OK;
+}
+
+bool save_sample_sequence(uint32_t sequence) {
+  nvs_handle_t handle = 0;
+  if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return false;
+  esp_err_t error = nvs_set_u32(handle, NVS_SAMPLE_SEQUENCE, sequence);
+  if (error == ESP_OK) error = nvs_commit(handle);
+  nvs_close(handle);
+  return error == ESP_OK;
+}
+
+void initialize_sample_sequence() {
+  nvs_handle_t handle = 0;
+  if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
+    nvs_get_u32(handle, NVS_SAMPLE_SEQUENCE, &sample_sequence);
+    nvs_close(handle);
+  }
+  if (static_cast<int32_t>(sample_spool.lastSequence() - sample_sequence) > 0) {
+    sample_sequence = sample_spool.lastSequence();
+    if (!save_sample_sequence(sample_sequence)) {
+      ESP_LOGW(TAG, "Khong luu duoc so thu tu mau vao NVS");
+    }
+  }
+}
+
+bool next_sample_sequence(uint32_t &sequence) {
+  sequence = sample_sequence + 1;
+  if (sequence == 0) sequence = 1;
+  if (!save_sample_sequence(sequence)) return false;
+  sample_sequence = sequence;
+  return true;
+}
+
+uint64_t current_utc_seconds() {
+  const time_t now = std::time(nullptr);
+  if (now < 1577836800 || now > 4102444800) return 0;
+  return static_cast<uint64_t>(now);
 }
 
 bool setup_button_is_held() {
@@ -285,26 +330,55 @@ void reading_to_ble_json(const SensorReading &reading, char *out, size_t capacit
       reading.fertility);
 }
 
-void reading_to_server_json(const SensorReading &reading, char *out, size_t capacity) {
-  std::snprintf(
-      out,
-      capacity,
-      "{\"soilMoisture\":%.1f,\"soilTemperature\":%.1f,"
-      "\"soilPh\":%.1f,\"soilEc\":%u,"
-      "\"depths\":[{\"depth\":15,\"moisture\":%.1f,"
-      "\"temperature\":%.1f,\"ec\":%u,\"ph\":%.1f,"
-      "\"n\":%u,\"p\":%u,\"k\":%u}]}",
-      reading.moisture_percent,
-      reading.temperature_c,
-      reading.ph,
-      reading.ec_us_cm,
-      reading.moisture_percent,
-      reading.temperature_c,
-      reading.ec_us_cm,
-      reading.ph,
-      reading.nitrogen_mg_kg,
-      reading.phosphorus_mg_kg,
-      reading.potassium_mg_kg);
+void reading_to_server_json(const dsf_sample_spool::QueuedSample &reading,
+                            char *out, size_t capacity) {
+  char recorded_at[25] = {};
+  if (reading.recorded_at_seconds > 0) {
+    const time_t timestamp = static_cast<time_t>(reading.recorded_at_seconds);
+    struct tm utc_time = {};
+    if (gmtime_r(&timestamp, &utc_time) != nullptr) {
+      std::strftime(recorded_at, sizeof(recorded_at), "%Y-%m-%dT%H:%M:%SZ",
+                    &utc_time);
+    }
+  }
+
+  const char *timestamp_json = recorded_at[0] ? recorded_at : nullptr;
+  const char *fertility_json = reading.has_fertility ? nullptr : "null";
+  char fertility_number[8] = {};
+  if (reading.has_fertility) {
+    std::snprintf(fertility_number, sizeof(fertility_number), "%u",
+                  reading.fertility);
+    fertility_json = fertility_number;
+  }
+  if (timestamp_json != nullptr) {
+    std::snprintf(
+        out, capacity,
+        "{\"readingId\":\"%s\",\"recordedAt\":\"%s\","
+        "\"soilMoisture\":%.1f,\"soilTemperature\":%.1f,"
+        "\"soilPh\":%.1f,\"soilEc\":%u,\"fertility\":%s,"
+        "\"depths\":[{\"depth\":15,\"moisture\":%.1f,"
+        "\"temperature\":%.1f,\"ec\":%u,\"ph\":%.1f,"
+        "\"n\":%u,\"p\":%u,\"k\":%u}]}",
+        reading.id, timestamp_json, reading.moisture_percent,
+        reading.temperature_c, reading.ph, reading.ec_us_cm, fertility_json,
+        reading.moisture_percent, reading.temperature_c, reading.ec_us_cm,
+        reading.ph, reading.nitrogen_mg_kg, reading.phosphorus_mg_kg,
+        reading.potassium_mg_kg);
+  } else {
+    std::snprintf(
+        out, capacity,
+        "{\"readingId\":\"%s\",\"recordedAt\":null,"
+        "\"soilMoisture\":%.1f,\"soilTemperature\":%.1f,"
+        "\"soilPh\":%.1f,\"soilEc\":%u,\"fertility\":%s,"
+        "\"depths\":[{\"depth\":15,\"moisture\":%.1f,"
+        "\"temperature\":%.1f,\"ec\":%u,\"ph\":%.1f,"
+        "\"n\":%u,\"p\":%u,\"k\":%u}]}",
+        reading.id, reading.moisture_percent, reading.temperature_c,
+        reading.ph, reading.ec_us_cm, fertility_json,
+        reading.moisture_percent, reading.temperature_c, reading.ec_us_cm,
+        reading.ph, reading.nitrogen_mg_kg, reading.phosphorus_mg_kg,
+        reading.potassium_mg_kg);
+  }
 }
 
 void publish_reading(const SensorReading &parsed) {
@@ -852,6 +926,13 @@ void wifi_event_handler(void *, esp_event_base_t event_base, int32_t event_id,
   } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
     xEventGroupClearBits(wifi_events, WIFI_FAILED_BIT);
     xEventGroupSetBits(wifi_events, WIFI_CONNECTED_BIT);
+    if (!sntp_started) {
+      esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+      esp_sntp_setservername(0, "pool.ntp.org");
+      esp_sntp_init();
+      sntp_started = true;
+      ESP_LOGI(TAG, "Da bat dong bo gio UTC qua NTP");
+    }
     ESP_LOGI(TAG, "Wi-Fi da ket noi");
   }
 }
@@ -883,8 +964,9 @@ bool init_wifi(const ProvisioningConfig &provisioning) {
   return true;
 }
 
-bool upload_to_server(const SensorReading &reading, const std::string &api_key) {
-  char body[384];
+bool upload_to_server(const dsf_sample_spool::QueuedSample &reading,
+                      const std::string &api_key) {
+  char body[512];
   reading_to_server_json(reading, body, sizeof(body));
 
   esp_http_client_config_t config = {};
@@ -913,56 +995,144 @@ bool upload_to_server(const SensorReading &reading, const std::string &api_key) 
   return false;
 }
 
+uint32_t milliseconds_until(TickType_t deadline) {
+  const TickType_t now = xTaskGetTickCount();
+  if (static_cast<int32_t>(now - deadline) >= 0) return 0;
+  return static_cast<uint32_t>(deadline - now) * portTICK_PERIOD_MS;
+}
+
 void wifi_upload_task(void *) {
   ProvisioningConfig provisioning;
+  if (!sample_spool_ready) {
+    ESP_LOGE(TAG, "Flash queue chua san sang; dung upload de tranh mat mau");
+    vTaskDelete(nullptr);
+    return;
+  }
   if (!load_provisioning_config(provisioning) || !init_wifi(provisioning)) {
     vTaskDelete(nullptr);
     return;
   }
 
-  uint32_t last_uploaded_sequence = 0;
+  TickType_t next_capture_at = xTaskGetTickCount();
+  TickType_t next_wifi_retry_at =
+      xTaskGetTickCount() + pdMS_TO_TICKS(reconnect_delay_ms);
+  uint32_t last_captured_reading_sequence = 0;
   uint32_t reconnect_delay_ms = 2000;
+  uint32_t upload_retry_delay_ms = 1000;
+  const uint32_t max_pending =
+      (30U * 24U * 60U * 60U * 1000U) / DSF_WIFI_UPLOAD_INTERVAL_MS;
+
   while (true) {
+    SensorReading current_reading;
+    xSemaphoreTake(reading_mutex, portMAX_DELAY);
+    current_reading = latest_reading;
+    xSemaphoreGive(reading_mutex);
+
+    const uint32_t until_capture_ms = milliseconds_until(next_capture_at);
+    if (until_capture_ms == 0) {
+      if (current_reading.valid &&
+          current_reading.sequence != last_captured_reading_sequence) {
+        uint32_t sequence = 0;
+        if (next_sample_sequence(sequence)) {
+          dsf_sample_spool::SensorSample sample{};
+          sample.moisture_percent = current_reading.moisture_percent;
+          sample.temperature_c = current_reading.temperature_c;
+          sample.ph = current_reading.ph;
+          sample.ec_us_cm = current_reading.ec_us_cm;
+          sample.nitrogen_mg_kg = current_reading.nitrogen_mg_kg;
+          sample.phosphorus_mg_kg = current_reading.phosphorus_mg_kg;
+          sample.potassium_mg_kg = current_reading.potassium_mg_kg;
+          sample.fertility = current_reading.fertility;
+          sample.has_fertility = current_reading.has_fertility;
+          const uint64_t recorded_at = current_utc_seconds();
+          if (recorded_at == 0) {
+            ESP_LOGW(TAG, "Chua dong bo gio; mau se dung thoi diem may chu nhan");
+          }
+          if (sample_spool.append(sample, sequence, recorded_at)) {
+            ESP_LOGI(TAG, "Da luu mau #%lu vao hang doi (%lu mau cho gui)",
+                     static_cast<unsigned long>(sequence),
+                     static_cast<unsigned long>(sample_spool.pendingCount()));
+          } else {
+            ESP_LOGE(TAG, "Khong luu duoc mau #%lu vao flash queue",
+                     static_cast<unsigned long>(sequence));
+          }
+        } else {
+          ESP_LOGE(TAG, "Khong cap nhat duoc sequence trong NVS; bo qua mau");
+        }
+        last_captured_reading_sequence = current_reading.sequence;
+        next_capture_at = xTaskGetTickCount() +
+            pdMS_TO_TICKS(DSF_WIFI_UPLOAD_INTERVAL_MS);
+      } else {
+        next_capture_at = xTaskGetTickCount() + pdMS_TO_TICKS(1000);
+      }
+    }
+
     EventBits_t bits = xEventGroupGetBits(wifi_events);
     if ((bits & WIFI_CONNECTED_BIT) == 0) {
-      ESP_LOGW(TAG, "Wi-Fi mat ket noi; thu lai sau %lu giay",
-               static_cast<unsigned long>(reconnect_delay_ms / 1000));
+      const uint32_t capture_wait_ms = milliseconds_until(next_capture_at);
+      const uint32_t retry_wait_ms = milliseconds_until(next_wifi_retry_at);
+      const uint32_t wait_ms = std::min(capture_wait_ms, retry_wait_ms);
       // Wait for reconnection instead of sleeping blindly. A Wi-Fi event can
       // restore the connection during the backoff; calling esp_wifi_connect()
       // afterward while already connected produces a misleading driver warning.
-      const EventBits_t wait_bits = xEventGroupWaitBits(
-          wifi_events, WIFI_CONNECTED_BIT, pdFALSE, pdTRUE,
-          pdMS_TO_TICKS(reconnect_delay_ms));
+      const EventBits_t wait_bits = wait_ms > 0
+          ? xEventGroupWaitBits(wifi_events, WIFI_CONNECTED_BIT, pdFALSE, pdTRUE,
+                                pdMS_TO_TICKS(wait_ms))
+          : xEventGroupGetBits(wifi_events);
       if ((wait_bits & WIFI_CONNECTED_BIT) != 0) {
         reconnect_delay_ms = 2000;
+        next_wifi_retry_at =
+            xTaskGetTickCount() + pdMS_TO_TICKS(reconnect_delay_ms);
         continue;
       }
+      if (retry_wait_ms > 0) continue;
+      ESP_LOGW(TAG, "Wi-Fi mat ket noi; thu lai sau %lu giay",
+               static_cast<unsigned long>(reconnect_delay_ms / 1000));
       xEventGroupClearBits(wifi_events, WIFI_FAILED_BIT);
       const esp_err_t connect_error = esp_wifi_connect();
       if (connect_error != ESP_OK && connect_error != ESP_ERR_WIFI_CONN) {
         ESP_LOGW(TAG, "Khong goi lai duoc Wi-Fi: %s",
                  esp_err_to_name(connect_error));
       }
+      next_wifi_retry_at =
+          xTaskGetTickCount() + pdMS_TO_TICKS(reconnect_delay_ms);
       reconnect_delay_ms = std::min<uint32_t>(reconnect_delay_ms * 2, 60000);
       continue;
     }
     reconnect_delay_ms = 2000;
+    next_wifi_retry_at = xTaskGetTickCount() +
+        pdMS_TO_TICKS(reconnect_delay_ms);
 
-    SensorReading reading;
-    xSemaphoreTake(reading_mutex, portMAX_DELAY);
-    reading = latest_reading;
-    xSemaphoreGive(reading_mutex);
-
-    if (reading.valid && reading.sequence != last_uploaded_sequence) {
-      if (upload_to_server(reading, provisioning.api_key)) {
-        last_uploaded_sequence = reading.sequence;
+    dsf_sample_spool::QueuedSample queued_sample;
+    if (sample_spool.peekOldest(queued_sample)) {
+      if (upload_to_server(queued_sample, provisioning.api_key)) {
+        if (sample_spool.acknowledgeOldest(queued_sample.id)) {
+          ESP_LOGI(TAG, "Da xac nhan mau %s; con %lu mau",
+                   queued_sample.id,
+                   static_cast<unsigned long>(sample_spool.pendingCount()));
+        } else {
+          ESP_LOGE(TAG, "May chu da nhan mau %s nhung khong xoa duoc khoi queue",
+                   queued_sample.id);
+        }
+        upload_retry_delay_ms = 1000;
+        vTaskDelay(pdMS_TO_TICKS(250));
+      } else {
+        const uint32_t capture_wait_ms = milliseconds_until(next_capture_at);
+        const uint32_t wait_ms = std::min(upload_retry_delay_ms, capture_wait_ms);
+        if (wait_ms > 0) {
+          xEventGroupWaitBits(wifi_events, WIFI_FAILED_BIT, pdFALSE, pdFALSE,
+                              pdMS_TO_TICKS(wait_ms));
+        }
+        upload_retry_delay_ms =
+            std::min<uint32_t>(upload_retry_delay_ms * 2, 60000);
       }
+      continue;
     }
 
-    // Thức dậy ngay khi rớt Wi-Fi thay vì ngủ cứng suốt 5 phút.
+    const uint32_t capture_wait_ms = milliseconds_until(next_capture_at);
     xEventGroupWaitBits(
         wifi_events, WIFI_FAILED_BIT, pdFALSE, pdFALSE,
-        pdMS_TO_TICKS(DSF_WIFI_UPLOAD_INTERVAL_MS));
+        pdMS_TO_TICKS(std::max<uint32_t>(capture_wait_ms, 1000)));
   }
 }
 
@@ -1007,6 +1177,15 @@ extern "C" void app_main() {
   cdc_mutex = xSemaphoreCreateMutex();
   reading_mutex = xSemaphoreCreateMutex();
   configASSERT(app_queue && cdc_mutex && reading_mutex);
+
+  const uint32_t max_pending_samples =
+      (30U * 24U * 60U * 60U * 1000U) / DSF_WIFI_UPLOAD_INTERVAL_MS;
+  sample_spool_ready = sample_spool.init(max_pending_samples);
+  if (sample_spool_ready) {
+    initialize_sample_sequence();
+  } else {
+    ESP_LOGE(TAG, "Khong the bat flash queue; du lieu BLE van hoat dong");
+  }
 
   TaskHandle_t current_task = xTaskGetCurrentTaskHandle();
   configASSERT(xTaskCreate(usb_host_task, "usb_host", 6144, current_task,
