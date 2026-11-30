@@ -115,8 +115,14 @@ bool SampleSpool::append(const SensorSample &sample, uint32_t sequence,
       toSignedTenths(sample.air_temperature_c, -40.0f, 125.0f);
   record.air_humidity_percent_x10 =
       toUnsignedTenths(sample.air_humidity_percent, 100.0f);
-  record.flags = (sample.has_fertility ? 1 : 0) |
-                 (sample.has_soil ? 2 : 0) | (sample.has_air ? 4 : 0);
+  record.flags = (sample.has_fertility ? kHasFertilityFlag : 0) |
+                 (sample.has_soil ? kHasSoilFlag : 0) |
+                 (sample.has_air ? kHasAirFlag : 0);
+  if (sample.has_branch_temperature &&
+      !storeBranchTemperature(record, sample.branch_temperature_c)) {
+    ESP_LOGE(TAG, "Branch temperature is outside the DS18B20 range");
+    return false;
+  }
   finalizeRecord(record);
 
   if (!writeRecord(slot, record)) return false;
@@ -139,7 +145,7 @@ bool SampleSpool::peekOldest(QueuedSample &sample) {
 
   sample.sequence = record.sequence;
   sample.recorded_at_seconds = record.recorded_at_seconds;
-  sample.has_soil = (record.flags & 2) != 0;
+  sample.has_soil = (record.flags & kHasSoilFlag) != 0;
   sample.moisture_percent =
       static_cast<float>(record.moisture_percent_x10) / 10.0f;
   sample.temperature_c =
@@ -150,12 +156,16 @@ bool SampleSpool::peekOldest(QueuedSample &sample) {
   sample.phosphorus_mg_kg = record.phosphorus_mg_kg;
   sample.potassium_mg_kg = record.potassium_mg_kg;
   sample.fertility = record.fertility;
-  sample.has_fertility = (record.flags & 1) != 0;
-  sample.has_air = (record.flags & 4) != 0;
+  sample.has_fertility = (record.flags & kHasFertilityFlag) != 0;
+  sample.has_air = (record.flags & kHasAirFlag) != 0;
   sample.air_temperature_c =
       static_cast<float>(record.air_temperature_c_x10) / 10.0f;
   sample.air_humidity_percent =
       static_cast<float>(record.air_humidity_percent_x10) / 10.0f;
+  sample.has_branch_temperature = hasBranchTemperature(record);
+  sample.branch_temperature_c = sample.has_branch_temperature
+      ? loadBranchTemperature(record)
+      : 0;
   formatSampleId(record.sample_id, sample.id);
   return true;
 }
@@ -221,7 +231,7 @@ bool SampleSpool::readRecord(uint32_t slot, DiskRecord &record) const {
   record.phosphorus_mg_kg = legacy.phosphorus_mg_kg;
   record.potassium_mg_kg = legacy.potassium_mg_kg;
   record.fertility = legacy.fertility;
-  record.flags = (legacy.flags & 1) | 2;
+  record.flags = (legacy.flags & 1) | kHasSoilFlag;
   record.state = legacy.state;
   finalizeRecord(record);
   record.state = legacy.state;
