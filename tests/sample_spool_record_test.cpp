@@ -16,12 +16,15 @@ int main() {
   record.air_temperature_c_x10 = 265;
   record.air_humidity_percent_x10 = 547;
   record.flags = 7;
+  assert(storeBranchTemperature(record, 29.12F));
   for (uint8_t i = 0; i < sizeof(record.sample_id); ++i) {
     record.sample_id[i] = i;
   }
 
   finalizeRecord(record);
   assert(isRecordValid(record));
+  assert(hasBranchTemperature(record));
+  assert(loadBranchTemperature(record) == 29.12F);
   assert(record.state == kPendingState);
 
   record.state = kAcknowledgedState;
@@ -29,6 +32,14 @@ int main() {
 
   record.soil_temperature_c_x10 += 10;
   assert(!isRecordValid(record));
+
+  DiskRecord invalid_branch{};
+  assert(!storeBranchTemperature(invalid_branch, 130.0F));
+  assert(!hasBranchTemperature(invalid_branch));
+
+  DiskRecord negative_branch{};
+  assert(storeBranchTemperature(negative_branch, -10.25F));
+  assert(loadBranchTemperature(negative_branch) == -10.25F);
 
   DiskRecordV1 legacy{};
   legacy.sequence = 41;
