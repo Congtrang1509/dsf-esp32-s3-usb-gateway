@@ -346,8 +346,10 @@ void reading_to_ble_json(const SensorReading &reading, char *out, size_t capacit
       reading.fertility);
 }
 
-void reading_to_server_json(const dsf_sample_spool::QueuedSample &reading,
+bool reading_to_server_json(const dsf_sample_spool::QueuedSample &reading,
                             char *out, size_t capacity) {
+  if (out == nullptr || capacity == 0) return false;
+
   char recorded_at[25] = {};
   char timestamp_json[32] = "null";
   if (reading.recorded_at_seconds > 0) {
@@ -399,7 +401,7 @@ void reading_to_server_json(const dsf_sample_spool::QueuedSample &reading,
     std::snprintf(air_humidity_json, sizeof(air_humidity_json), "%.1f",
                   reading.air_humidity_percent);
   }
-  std::snprintf(
+  const int written = std::snprintf(
       out, capacity,
       "{\"readingId\":\"%s\",\"recordedAt\":%s,"
       "\"soilMoisture\":%s,\"soilTemperature\":%s,"
@@ -408,6 +410,7 @@ void reading_to_server_json(const dsf_sample_spool::QueuedSample &reading,
       reading.id, timestamp_json, soil_moisture_json, soil_temperature_json,
       soil_ph_json, soil_ec_json, air_temperature_json, air_humidity_json,
       fertility_json, depths_json);
+  return written >= 0 && static_cast<size_t>(written) < capacity;
 }
 
 void publish_reading(const SensorReading &parsed) {
@@ -1180,8 +1183,11 @@ bool init_wifi(const ProvisioningConfig &provisioning) {
 
 bool upload_to_server(const dsf_sample_spool::QueuedSample &reading,
                       const std::string &api_key) {
-  char body[512];
-  reading_to_server_json(reading, body, sizeof(body));
+  char body[640];
+  if (!reading_to_server_json(reading, body, sizeof(body))) {
+    ESP_LOGE(TAG, "Payload mau queued vuot kich thuoc cho phep");
+    return false;
+  }
 
   esp_http_client_config_t config = {};
   config.url = DSF_API_URL;
@@ -1301,7 +1307,6 @@ void wifi_upload_task(void *) {
 
   uint32_t reconnect_delay_ms = 2000;
   uint32_t upload_retry_delay_ms = 1000;
-  const uint32_t max_pending = 0xFFFFFFFFU;
   TickType_t next_heartbeat_at = xTaskGetTickCount();
   TickType_t next_capture_retry_at = xTaskGetTickCount();
   TickType_t next_wifi_retry_at =
