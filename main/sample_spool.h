@@ -22,6 +22,8 @@ struct SensorSample {
   bool has_air = false;
   float air_temperature_c = 0;
   float air_humidity_percent = 0;
+  bool has_branch_temperature = false;
+  float branch_temperature_c = 0;
 };
 
 struct QueuedSample : SensorSample {
