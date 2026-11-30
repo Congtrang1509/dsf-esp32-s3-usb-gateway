@@ -35,6 +35,7 @@
 #include "usb/vcp_ftdi.h"
 
 #include "gateway_config.h"
+#include "gateway_live_sample.h"
 #include "sample_change_policy.h"
 #include "sample_spool.h"
 #include "sht40_protocol.h"
@@ -1145,6 +1146,56 @@ bool upload_to_server(const dsf_sample_spool::QueuedSample &reading,
   return false;
 }
 
+bool publish_live_sample_to_server(const SensorReading &reading,
+                                   bool air_fresh,
+                                   const std::string &api_key) {
+  dsf_gateway_live::Sample sample{};
+  sample.temperature_c = reading.temperature_c;
+  sample.moisture_percent = reading.moisture_percent;
+  sample.ec_us_cm = reading.ec_us_cm;
+  sample.ph = reading.ph;
+  sample.nitrogen_mg_kg = reading.nitrogen_mg_kg;
+  sample.phosphorus_mg_kg = reading.phosphorus_mg_kg;
+  sample.potassium_mg_kg = reading.potassium_mg_kg;
+  sample.has_fertility = reading.has_fertility;
+  sample.fertility = reading.fertility;
+  sample.has_air = air_fresh;
+  sample.air_temperature_c = reading.air_temperature_c;
+  sample.air_humidity_percent = reading.air_humidity_percent;
+
+  char body[256];
+  if (!dsf_gateway_live::serialize(sample, body, sizeof(body))) {
+    ESP_LOGE(TAG, "Khong tao duoc payload gateway live");
+    return false;
+  }
+
+  esp_http_client_config_t config = {};
+  config.url = DSF_GATEWAY_LIVE_URL;
+  config.method = HTTP_METHOD_POST;
+  config.timeout_ms = 5000;
+  config.crt_bundle_attach = esp_crt_bundle_attach;
+
+  esp_http_client_handle_t client = esp_http_client_init(&config);
+  if (client == nullptr) return false;
+
+  esp_http_client_set_header(client, "Content-Type", "application/json");
+  esp_http_client_set_header(client, "x-api-key", api_key.c_str());
+  esp_http_client_set_post_field(client, body, std::strlen(body));
+
+  const esp_err_t error = esp_http_client_perform(client);
+  const int status = error == ESP_OK ? esp_http_client_get_status_code(client) : 0;
+  esp_http_client_cleanup(client);
+
+  if (error == ESP_OK && status >= 200 && status < 300) {
+    ESP_LOGD(TAG, "Da phat mau live len dashboard (HTTP %d)", status);
+    return true;
+  }
+
+  ESP_LOGW(TAG, "Phat mau live that bai: %s, HTTP %d",
+           esp_err_to_name(error), status);
+  return false;
+}
+
 uint32_t milliseconds_until(TickType_t deadline) {
   const TickType_t now = xTaskGetTickCount();
   if (static_cast<int32_t>(now - deadline) >= 0) return 0;
@@ -1192,6 +1243,7 @@ void wifi_upload_task(void *) {
   TickType_t next_capture_retry_at = xTaskGetTickCount();
   TickType_t next_wifi_retry_at =
       xTaskGetTickCount() + pdMS_TO_TICKS(reconnect_delay_ms);
+  TickType_t next_live_publish_at = xTaskGetTickCount();
   TickType_t last_sample_capture_at = 0;
   uint32_t last_processed_reading_sequence = 0;
   uint32_t last_captured_reading_sequence = 0;
@@ -1333,6 +1385,13 @@ void wifi_upload_task(void *) {
     reconnect_delay_ms = 2000;
     next_wifi_retry_at = xTaskGetTickCount() +
         pdMS_TO_TICKS(reconnect_delay_ms);
+
+    if (soil_fresh && milliseconds_until(next_live_publish_at) == 0) {
+      publish_live_sample_to_server(current_reading, air_fresh,
+                                    provisioning.api_key);
+      next_live_publish_at = xTaskGetTickCount() +
+          pdMS_TO_TICKS(DSF_GATEWAY_LIVE_PUBLISH_INTERVAL_MS);
+    }
 
     dsf_sample_spool::QueuedSample queued_sample;
     if (sample_spool.peekOldest(queued_sample)) {
