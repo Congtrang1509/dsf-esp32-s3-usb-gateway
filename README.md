@@ -69,8 +69,17 @@ http://192.168.4.1
 ESP32 sẽ lưu thông tin vào bộ nhớ NVS rồi tự khởi động lại. Từ lần sau, nó
 tự kết nối Wi-Fi và gửi dữ liệu.
 
-Muốn cấu hình lại một thiết bị đã cài, giữ nút **BOOT** trong lúc nhấn **RST**
-và giữ BOOT khoảng một giây. Thiết bị sẽ phát lại `DURIAN-SMART-SENSOR`.
+Muốn cấu hình lại thiết bị đã cài mà không xóa Wi-Fi, API key hoặc hàng đợi
+mẫu offline, mở monitor:
+
+```bash
+idf.py -p COM_PORT monitor
+```
+
+Gõ `wifi-setup` rồi nhấn Enter. Thiết bị khởi động lại và phát
+`DURIAN-SMART-SENSOR`; dùng `wifi-cancel` để quay lại Wi-Fi đã lưu mà không
+lưu cấu hình mới. Giữ **BOOT** khi nhả **RST** sẽ vào ROM download mode, không
+phải portal cấu hình.
 
 ## 3. Build và nạp
 
