@@ -1410,7 +1410,7 @@ void wifi_upload_task(void *) {
       const uint32_t capture_wait_ms =
           milliseconds_until(next_heartbeat_at);
       const uint32_t retry_wait_ms = milliseconds_until(next_wifi_retry_at);
-      uint32_t wait_ms = std::min(retry_wait_ms, 2000U);
+      uint32_t wait_ms = std::min<uint32_t>(retry_wait_ms, 2000U);
       if (capture_wait_ms > 0) {
         wait_ms = std::min(wait_ms, capture_wait_ms);
       }
@@ -1472,7 +1472,8 @@ void wifi_upload_task(void *) {
       } else {
         const uint32_t capture_wait_ms =
             milliseconds_until(next_heartbeat_at);
-        uint32_t wait_ms = std::min(upload_retry_delay_ms, 2000U);
+        uint32_t wait_ms =
+            std::min<uint32_t>(upload_retry_delay_ms, 2000U);
         if (capture_wait_ms > 0) {
           wait_ms = std::min(wait_ms, capture_wait_ms);
         }
