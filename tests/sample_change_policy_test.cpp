@@ -84,5 +84,16 @@ int main() {
   assert(!air_only_policy.observe(air_only));
   assert(!air_only_policy.observe(air_only));
   assert(air_only_policy.observe(air_only));
+
+  SampleChangePolicy branch_policy;
+  Snapshot branch{};
+  branch.has_branch_temperature = true;
+  branch.branch_temperature_c = 27.0f;
+  assert(branch_policy.observe(branch));
+  branch_policy.markStored(branch);
+  branch.branch_temperature_c += 0.6f;
+  assert(!branch_policy.observe(branch));
+  assert(!branch_policy.observe(branch));
+  assert(branch_policy.observe(branch));
   return 0;
 }
