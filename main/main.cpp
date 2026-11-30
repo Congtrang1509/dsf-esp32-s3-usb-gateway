@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 
 #include "esp_crt_bundle.h"
+#include "esp_err.h"
 #include "esp_event.h"
 #include "esp_http_client.h"
 #include "esp_http_server.h"
@@ -53,8 +54,10 @@ constexpr int USB_TX_TIMEOUT_MS = 1000;
 constexpr int MODBUS_POLL_INTERVAL_MS = 2000;
 constexpr size_t RX_CAPACITY = 256;
 constexpr uint8_t USB_HUB_DEVICE_CLASS = 0x09;
+constexpr gpio_num_t WIFI_SETUP_BUTTON_GPIO = GPIO_NUM_0;
 constexpr gpio_num_t SHT40_SDA_GPIO = GPIO_NUM_4;
 constexpr gpio_num_t SHT40_SCL_GPIO = GPIO_NUM_5;
+constexpr uint32_t WIFI_SETUP_BUTTON_HOLD_MS = 5000;
 constexpr uint8_t SHT40_PRIMARY_ADDRESS = 0x44;
 constexpr uint8_t SHT40_SECONDARY_ADDRESS = 0x45;
 constexpr uint8_t SHT40_TERTIARY_ADDRESS = 0x46;
@@ -241,6 +244,68 @@ void serial_command_task(void *) {
       command[command_length++] = static_cast<char>(character);
       command[command_length] = '\0';
     }
+  }
+}
+
+void wifi_setup_button_task(void *) {
+  gpio_config_t button_config = {};
+  button_config.pin_bit_mask = 1ULL << WIFI_SETUP_BUTTON_GPIO;
+  button_config.mode = GPIO_MODE_INPUT;
+  button_config.pull_up_en = GPIO_PULLUP_ENABLE;
+  button_config.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  button_config.intr_type = GPIO_INTR_DISABLE;
+  const esp_err_t gpio_error = gpio_config(&button_config);
+  if (gpio_error != ESP_OK) {
+    ESP_LOGE(TAG, "Khong the doc nut BOOT de mo portal: %s",
+             esp_err_to_name(gpio_error));
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  ESP_LOGI(TAG,
+           "Mo portal tren dien thoai: giu BOOT 5 giay, tha nut va cho may khoi dong lai");
+  TickType_t pressed_at = 0;
+  bool tracking_press = false;
+  const TickType_t hold_ticks = pdMS_TO_TICKS(WIFI_SETUP_BUTTON_HOLD_MS);
+  const TickType_t poll_ticks = pdMS_TO_TICKS(50);
+
+  while (true) {
+    if (gpio_get_level(WIFI_SETUP_BUTTON_GPIO) == 0) {
+      if (!tracking_press) {
+        tracking_press = true;
+        pressed_at = xTaskGetTickCount();
+      } else if (xTaskGetTickCount() - pressed_at >= hold_ticks) {
+        ESP_LOGW(TAG, "Da giu BOOT 5 giay; tha nut de mo portal Wi-Fi");
+        while (gpio_get_level(WIFI_SETUP_BUTTON_GPIO) == 0) {
+          vTaskDelay(poll_ticks);
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+        if (gpio_get_level(WIFI_SETUP_BUTTON_GPIO) == 0) {
+          tracking_press = false;
+          continue;
+        }
+
+        ProvisioningConfig saved_config;
+        const bool return_to_saved_wifi =
+            force_provisioning_requested() &&
+            load_provisioning_config(saved_config);
+        if (!set_force_provisioning(!return_to_saved_wifi)) {
+          ESP_LOGE(TAG, "Khong cap nhat duoc che do portal Wi-Fi");
+          tracking_press = false;
+          continue;
+        }
+        if (return_to_saved_wifi) {
+          ESP_LOGI(TAG, "Dang huy portal va quay lai Wi-Fi da luu");
+        } else {
+          ESP_LOGW(TAG, "Dang khoi dong lai de phat DURIAN-SMART-SENSOR");
+        }
+        vTaskDelay(pdMS_TO_TICKS(300));
+        esp_restart();
+      }
+    } else {
+      tracking_press = false;
+    }
+    vTaskDelay(poll_ticks);
   }
 }
 
@@ -1602,6 +1667,8 @@ extern "C" void app_main() {
 
   configASSERT(xTaskCreate(serial_command_task, "serial_cmd", 3072, nullptr,
                            2, nullptr) == pdPASS);
+  configASSERT(xTaskCreate(wifi_setup_button_task, "wifi_setup_btn", 3072,
+                           nullptr, 3, nullptr) == pdPASS);
 
   // BLE cần được phát ngay cả khi thiết bị chưa được provision Wi-Fi/API.
   init_ble();
