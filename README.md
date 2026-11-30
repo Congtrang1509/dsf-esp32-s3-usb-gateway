@@ -69,17 +69,26 @@ http://192.168.4.1
 ESP32 sẽ lưu thông tin vào bộ nhớ NVS rồi tự khởi động lại. Từ lần sau, nó
 tự kết nối Wi-Fi và gửi dữ liệu.
 
-Muốn cấu hình lại thiết bị đã cài mà không xóa Wi-Fi, API key hoặc hàng đợi
-mẫu offline, mở monitor:
+### Cấu hình lại ngoài vườn bằng điện thoại
+
+Khi gateway đang chạy, giữ nút **BOOT khoảng 5 giây rồi thả ra**. Firmware chỉ
+đọc nút khi ứng dụng đang chạy, chờ bạn thả nút rồi mới khởi động lại; không
+nhấn **RST** và không giữ **BOOT** qua lúc khởi động. Sau khi gateway phát lại
+Wi-Fi `DURIAN-SMART-SENSOR`, dùng điện thoại kết nối và mở
+`http://192.168.4.1` để nhập Wi-Fi mới. Thao tác này không xóa API key hoặc hàng
+đợi mẫu offline; cấu hình mới chỉ thay thông tin Wi-Fi/API khi bạn nhấn **Lưu và
+kết nối**. Nếu đang ở portal và muốn quay lại Wi-Fi đã lưu, giữ BOOT khoảng 5
+giây rồi thả ra lần nữa.
+
+Nếu có máy tính nối cổng CH343P, vẫn có thể mở monitor:
 
 ```bash
 idf.py -p COM_PORT monitor
 ```
 
-Gõ `wifi-setup` rồi nhấn Enter. Thiết bị khởi động lại và phát
-`DURIAN-SMART-SENSOR`; dùng `wifi-cancel` để quay lại Wi-Fi đã lưu mà không
-lưu cấu hình mới. Giữ **BOOT** khi nhả **RST** sẽ vào ROM download mode, không
-phải portal cấu hình.
+Gõ `wifi-setup` rồi nhấn Enter để mở portal; `wifi-cancel` để quay lại Wi-Fi đã
+lưu mà không lưu cấu hình mới. Giữ **BOOT** khi nhả **RST** sẽ vào ROM download
+mode, không phải portal cấu hình.
 
 ## 3. Build và nạp
 
