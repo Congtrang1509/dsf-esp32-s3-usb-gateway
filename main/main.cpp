@@ -20,6 +20,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_sntp.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
@@ -38,6 +39,7 @@
 #include "gateway_config.h"
 #include "gateway_ble_sample.h"
 #include "gateway_live_sample.h"
+#include "ds18b20_codec.h"
 #include "sample_change_policy.h"
 #include "sample_spool.h"
 #include "sht40_protocol.h"
@@ -89,9 +91,12 @@ struct SensorReading {
   bool has_fertility = false;
   float air_temperature_c = 0;
   float air_humidity_percent = 0;
+  float branch_temperature_c = 0;
   TickType_t soil_updated_at = 0;
   TickType_t air_updated_at = 0;
+  TickType_t branch_updated_at = 0;
   bool has_air_reading = false;
+  bool has_branch_reading = false;
   bool valid = false;
   uint32_t sequence = 0;
 };
@@ -120,6 +125,7 @@ EventGroupHandle_t wifi_events = nullptr;
 httpd_handle_t provisioning_server = nullptr;
 i2c_master_bus_handle_t sht40_bus = nullptr;
 i2c_master_dev_handle_t sht40_device = nullptr;
+portMUX_TYPE ds18b20_timing_mux = portMUX_INITIALIZER_UNLOCKED;
 dsf_sample_spool::SampleSpool sample_spool;
 uint32_t sample_sequence = 0;
 bool sntp_started = false;
@@ -479,6 +485,12 @@ void reading_to_ble_json(const SensorReading &reading, char *out, size_t capacit
           DSF_SHT40_MAX_AGE_MS;
   sample.air_temperature_c = reading.air_temperature_c;
   sample.air_humidity_percent = reading.air_humidity_percent;
+  sample.has_branch_temperature =
+      reading.has_branch_reading &&
+      static_cast<uint32_t>(xTaskGetTickCount() - reading.branch_updated_at) *
+              portTICK_PERIOD_MS <=
+          DSF_BRANCH_TEMPERATURE_MAX_AGE_MS;
+  sample.branch_temperature_c = reading.branch_temperature_c;
   if (!dsf_gateway_ble::serialize(sample, out, capacity)) {
     ESP_LOGW(TAG, "Khong tao duoc JSON BLE cho mau gateway");
   }
@@ -508,6 +520,7 @@ bool reading_to_server_json(const dsf_sample_spool::QueuedSample &reading,
   char soil_ec_json[16] = "null";
   char air_temperature_json[16] = "null";
   char air_humidity_json[16] = "null";
+  char branch_temperature_json[16] = "null";
   char fertility_json[16] = "null";
   char depths_json[256] = "[]";
 
@@ -539,15 +552,20 @@ bool reading_to_server_json(const dsf_sample_spool::QueuedSample &reading,
     std::snprintf(air_humidity_json, sizeof(air_humidity_json), "%.1f",
                   reading.air_humidity_percent);
   }
+  if (reading.has_branch_temperature) {
+    std::snprintf(branch_temperature_json, sizeof(branch_temperature_json),
+                  "%.2f", reading.branch_temperature_c);
+  }
   const int written = std::snprintf(
       out, capacity,
       "{\"readingId\":\"%s\",\"recordedAt\":%s,"
       "\"soilMoisture\":%s,\"soilTemperature\":%s,"
       "\"soilPh\":%s,\"soilEc\":%s,\"airTemperature\":%s,"
-      "\"airHumidity\":%s,\"fertility\":%s,\"depths\":%s}",
+      "\"airHumidity\":%s,\"branchTemperature\":%s,"
+      "\"fertility\":%s,\"depths\":%s}",
       reading.id, timestamp_json, soil_moisture_json, soil_temperature_json,
       soil_ph_json, soil_ec_json, air_temperature_json, air_humidity_json,
-      fertility_json, depths_json);
+      branch_temperature_json, fertility_json, depths_json);
   return written >= 0 && static_cast<size_t>(written) < capacity;
 }
 
@@ -558,6 +576,9 @@ void publish_reading(const SensorReading &parsed) {
   reading.air_humidity_percent = latest_reading.air_humidity_percent;
   reading.air_updated_at = latest_reading.air_updated_at;
   reading.has_air_reading = latest_reading.has_air_reading;
+  reading.branch_temperature_c = latest_reading.branch_temperature_c;
+  reading.branch_updated_at = latest_reading.branch_updated_at;
+  reading.has_branch_reading = latest_reading.has_branch_reading;
   reading.soil_updated_at = xTaskGetTickCount();
   reading.sequence = latest_reading.sequence + 1;
   latest_reading = reading;
@@ -595,9 +616,131 @@ void publish_air_reading(float temperature_c, float humidity_percent) {
   const uint32_t sequence = latest_reading.sequence;
   xSemaphoreGive(reading_mutex);
 
-  ESP_LOGI(TAG, "SHT40 #%lu: nhiet do tan cay %.1f C, do am %.1f %%",
+  ESP_LOGI(TAG, "SHT40 #%lu: nhiet do khong khi tan cay %.1f C, do am %.1f %%",
            static_cast<unsigned long>(sequence), temperature_c,
            humidity_percent);
+}
+
+void publish_branch_temperature(float temperature_c) {
+  xSemaphoreTake(reading_mutex, portMAX_DELAY);
+  latest_reading.branch_temperature_c = temperature_c;
+  latest_reading.branch_updated_at = xTaskGetTickCount();
+  latest_reading.has_branch_reading = true;
+  latest_reading.sequence += 1;
+  const uint32_t sequence = latest_reading.sequence;
+  xSemaphoreGive(reading_mutex);
+
+  ESP_LOGI(TAG, "DS18B20 #%lu: nhiet do be mat canh %.2f C",
+           static_cast<unsigned long>(sequence), temperature_c);
+}
+
+bool initialize_branch_temperature_probe() {
+  gpio_config_t config{};
+  config.pin_bit_mask = 1ULL << DSF_BRANCH_TEMPERATURE_GPIO;
+  config.mode = GPIO_MODE_INPUT_OUTPUT_OD;
+  config.pull_up_en = GPIO_PULLUP_DISABLE;
+  config.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  config.intr_type = GPIO_INTR_DISABLE;
+  const esp_err_t error = gpio_config(&config);
+  if (error != ESP_OK) {
+    ESP_LOGE(TAG, "Khong cau hinh duoc DS18B20 GPIO%d: %s",
+             DSF_BRANCH_TEMPERATURE_GPIO, esp_err_to_name(error));
+    return false;
+  }
+  gpio_set_level(static_cast<gpio_num_t>(DSF_BRANCH_TEMPERATURE_GPIO), 1);
+  ESP_LOGI(TAG, "DS18B20 nhiet do be mat canh san sang tren GPIO%d",
+           DSF_BRANCH_TEMPERATURE_GPIO);
+  return true;
+}
+
+bool ds18b20_reset_and_detect() {
+  const gpio_num_t pin =
+      static_cast<gpio_num_t>(DSF_BRANCH_TEMPERATURE_GPIO);
+  bool presence_detected = false;
+  portENTER_CRITICAL(&ds18b20_timing_mux);
+  gpio_set_level(pin, 0);
+  esp_rom_delay_us(480);
+  gpio_set_level(pin, 1);
+  esp_rom_delay_us(70);
+  presence_detected = gpio_get_level(pin) == 0;
+  esp_rom_delay_us(410);
+  portEXIT_CRITICAL(&ds18b20_timing_mux);
+  return presence_detected;
+}
+
+void ds18b20_write_byte(uint8_t value) {
+  const gpio_num_t pin =
+      static_cast<gpio_num_t>(DSF_BRANCH_TEMPERATURE_GPIO);
+  for (uint8_t bit = 0; bit < 8; ++bit) {
+    portENTER_CRITICAL(&ds18b20_timing_mux);
+    gpio_set_level(pin, 0);
+    if ((value & 0x01U) != 0) {
+      esp_rom_delay_us(6);
+      gpio_set_level(pin, 1);
+      esp_rom_delay_us(64);
+    } else {
+      esp_rom_delay_us(60);
+      gpio_set_level(pin, 1);
+      esp_rom_delay_us(10);
+    }
+    portEXIT_CRITICAL(&ds18b20_timing_mux);
+    value >>= 1;
+  }
+}
+
+uint8_t ds18b20_read_byte() {
+  const gpio_num_t pin =
+      static_cast<gpio_num_t>(DSF_BRANCH_TEMPERATURE_GPIO);
+  uint8_t value = 0;
+  for (uint8_t bit = 0; bit < 8; ++bit) {
+    portENTER_CRITICAL(&ds18b20_timing_mux);
+    gpio_set_level(pin, 0);
+    esp_rom_delay_us(3);
+    gpio_set_level(pin, 1);
+    esp_rom_delay_us(10);
+    const bool bit_value = gpio_get_level(pin) != 0;
+    esp_rom_delay_us(53);
+    portEXIT_CRITICAL(&ds18b20_timing_mux);
+    if (bit_value) value |= static_cast<uint8_t>(1U << bit);
+  }
+  return value;
+}
+
+bool read_branch_temperature(float &temperature_c) {
+  if (!ds18b20_reset_and_detect()) return false;
+  ds18b20_write_byte(0xCC);  // Skip ROM: one DS18B20 on this data pin.
+  ds18b20_write_byte(0x44);  // Convert temperature.
+  vTaskDelay(pdMS_TO_TICKS(DSF_BRANCH_TEMPERATURE_READ_TIMEOUT_MS));
+
+  if (!ds18b20_reset_and_detect()) return false;
+  ds18b20_write_byte(0xCC);
+  ds18b20_write_byte(0xBE);  // Read scratchpad.
+  uint8_t scratchpad[9] = {};
+  for (uint8_t &byte : scratchpad) byte = ds18b20_read_byte();
+  return dsf_ds18b20::decode_scratchpad(scratchpad, temperature_c);
+}
+
+void ds18b20_read_task(void *) {
+  if (!initialize_branch_temperature_probe()) {
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  bool missing_sensor_reported = false;
+  while (true) {
+    float temperature_c = 0;
+    if (read_branch_temperature(temperature_c)) {
+      missing_sensor_reported = false;
+      publish_branch_temperature(temperature_c);
+    } else if (!missing_sensor_reported) {
+      ESP_LOGW(TAG,
+               "Chua doc duoc DS18B20; kiem tra DQ GPIO%d va dien tro 4.7k "
+               "len 3V3",
+               DSF_BRANCH_TEMPERATURE_GPIO);
+      missing_sensor_reported = true;
+    }
+    vTaskDelay(pdMS_TO_TICKS(DSF_BRANCH_TEMPERATURE_READ_INTERVAL_MS));
+  }
 }
 
 bool init_sht40_bus() {
@@ -1355,6 +1498,7 @@ bool upload_to_server(const dsf_sample_spool::QueuedSample &reading,
 
 bool publish_live_sample_to_server(const SensorReading &reading,
                                    bool air_fresh,
+                                   bool branch_temperature_fresh,
                                    const std::string &api_key) {
   dsf_gateway_live::Sample sample{};
   sample.temperature_c = reading.temperature_c;
@@ -1369,8 +1513,10 @@ bool publish_live_sample_to_server(const SensorReading &reading,
   sample.has_air = air_fresh;
   sample.air_temperature_c = reading.air_temperature_c;
   sample.air_humidity_percent = reading.air_humidity_percent;
+  sample.has_branch_temperature = branch_temperature_fresh;
+  sample.branch_temperature_c = reading.branch_temperature_c;
 
-  char body[256];
+  char body[384];
   if (!dsf_gateway_live::serialize(sample, body, sizeof(body))) {
     ESP_LOGE(TAG, "Khong tao duoc payload gateway live");
     return false;
@@ -1415,7 +1561,8 @@ uint32_t milliseconds_since(TickType_t start) {
 }
 
 dsf_sample_change::Snapshot to_change_snapshot(
-    const SensorReading &reading, bool soil_fresh, bool air_fresh) {
+    const SensorReading &reading, bool soil_fresh, bool air_fresh,
+    bool branch_temperature_fresh) {
   dsf_sample_change::Snapshot snapshot{};
   snapshot.has_soil = soil_fresh;
   snapshot.moisture_percent = reading.moisture_percent;
@@ -1428,6 +1575,8 @@ dsf_sample_change::Snapshot to_change_snapshot(
   snapshot.has_air = air_fresh;
   snapshot.air_temperature_c = reading.air_temperature_c;
   snapshot.air_humidity_percent = reading.air_humidity_percent;
+  snapshot.has_branch_temperature = branch_temperature_fresh;
+  snapshot.branch_temperature_c = reading.branch_temperature_c;
   return snapshot;
 }
 
@@ -1469,9 +1618,15 @@ void wifi_upload_task(void *) {
     const bool air_fresh = current_reading.has_air_reading &&
         milliseconds_since(current_reading.air_updated_at) <=
             DSF_SHT40_MAX_AGE_MS;
+    const bool branch_temperature_fresh =
+        current_reading.has_branch_reading &&
+        milliseconds_since(current_reading.branch_updated_at) <=
+            DSF_BRANCH_TEMPERATURE_MAX_AGE_MS;
     const dsf_sample_change::Snapshot snapshot =
-        to_change_snapshot(current_reading, soil_fresh, air_fresh);
-    const bool has_fresh_sensor_data = soil_fresh || air_fresh;
+        to_change_snapshot(current_reading, soil_fresh, air_fresh,
+                           branch_temperature_fresh);
+    const bool has_fresh_sensor_data =
+        soil_fresh || air_fresh || branch_temperature_fresh;
     bool stable_change_detected = false;
     if (has_fresh_sensor_data &&
         current_reading.sequence != last_processed_reading_sequence) {
@@ -1518,6 +1673,8 @@ void wifi_upload_task(void *) {
         sample.has_air = snapshot.has_air;
         sample.air_temperature_c = current_reading.air_temperature_c;
         sample.air_humidity_percent = current_reading.air_humidity_percent;
+        sample.has_branch_temperature = snapshot.has_branch_temperature;
+        sample.branch_temperature_c = current_reading.branch_temperature_c;
         const uint64_t recorded_at = current_utc_seconds();
         if (recorded_at == 0) {
           ESP_LOGW(TAG, "Chua dong bo gio; mau se dung thoi diem may chu nhan");
@@ -1594,6 +1751,7 @@ void wifi_upload_task(void *) {
 
     if (soil_fresh && milliseconds_until(next_live_publish_at) == 0) {
       publish_live_sample_to_server(current_reading, air_fresh,
+                                     branch_temperature_fresh,
                                     provisioning.api_key);
       next_live_publish_at = xTaskGetTickCount() +
           pdMS_TO_TICKS(DSF_GATEWAY_LIVE_PUBLISH_INTERVAL_MS);
@@ -1711,6 +1869,8 @@ extern "C" void app_main() {
 
   configASSERT(xTaskCreate(modbus_poll_task, "modbus_poll", 4096, nullptr,
                            10, nullptr) == pdPASS);
+  configASSERT(xTaskCreate(ds18b20_read_task, "ds18b20_read", 4096, nullptr,
+                           9, nullptr) == pdPASS);
   configASSERT(xTaskCreate(sht40_read_task, "sht40_read", 4096, nullptr,
                            9, nullptr) == pdPASS);
   configASSERT(xTaskCreate(wifi_upload_task, "wifi_upload", 8192, nullptr,
