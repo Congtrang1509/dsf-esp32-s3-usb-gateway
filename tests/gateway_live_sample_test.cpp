@@ -19,6 +19,8 @@ int main() {
   sample.has_air = true;
   sample.air_temperature_c = 27.4F;
   sample.air_humidity_percent = 81.2F;
+  sample.has_branch_temperature = true;
+  sample.branch_temperature_c = 29.12F;
 
   char body[256];
   assert(dsf_gateway_live::serialize(sample, body, sizeof(body)));
@@ -28,14 +30,17 @@ int main() {
   assert(std::strstr(body, "\"fertility\":68") != nullptr);
   assert(std::strstr(body, "\"airTemperature\":27.4") != nullptr);
   assert(std::strstr(body, "\"airHumidity\":81.2") != nullptr);
+  assert(std::strstr(body, "\"branchTemperature\":29.12") != nullptr);
   assert(std::strstr(body, "\"sessionId\":\"gateway_live\"") != nullptr);
 
   sample.has_fertility = false;
   sample.has_air = false;
+  sample.has_branch_temperature = false;
   assert(dsf_gateway_live::serialize(sample, body, sizeof(body)));
   assert(std::strstr(body, "\"fertility\":null") != nullptr);
   assert(std::strstr(body, "\"airTemperature\":null") != nullptr);
   assert(std::strstr(body, "\"airHumidity\":null") != nullptr);
+  assert(std::strstr(body, "\"branchTemperature\":null") != nullptr);
 
   char too_small[8];
   assert(!dsf_gateway_live::serialize(sample, too_small, sizeof(too_small)));
