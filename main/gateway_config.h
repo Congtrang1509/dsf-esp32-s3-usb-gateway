@@ -1,6 +1,7 @@
 #pragma once
 
 #define DSF_API_URL "https://duriansmartfarm.com/api/sensor/data"
+#define DSF_GATEWAY_LIVE_URL "https://duriansmartfarm.com/api/sensor/gateway/live"
 #define DSF_PROVISION_AP_SSID "DURIAN-SMART-SENSOR"
 
 // Cảm biến 7/8 thông số mà Sensor App đang hỗ trợ.
@@ -19,3 +20,4 @@
 #define DSF_SHT40_READ_INTERVAL_MS (10 * 1000)
 #define DSF_SHT40_MAX_AGE_MS (30 * 1000)
 #define DSF_SOIL_READING_MAX_AGE_MS (10 * 1000)
+#define DSF_GATEWAY_LIVE_PUBLISH_INTERVAL_MS (10 * 1000)
