@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstddef>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 namespace dsf_sample_spool {
 
@@ -10,6 +12,10 @@ constexpr uint32_t kRecordMagicV1 = 0x44534651;  // "DSFQ"
 constexpr uint32_t kRecordMagic = 0x44534632;    // "DSF2"
 constexpr uint32_t kPendingState = 0xFFFFFFFF;
 constexpr uint32_t kAcknowledgedState = 0xFFFFFFFE;
+constexpr uint8_t kHasFertilityFlag = 1;
+constexpr uint8_t kHasSoilFlag = 2;
+constexpr uint8_t kHasAirFlag = 4;
+constexpr uint8_t kHasBranchTemperatureFlag = 8;
 
 #pragma pack(push, 1)
 struct DiskRecordV1 {
@@ -79,6 +85,28 @@ inline void finalizeRecord(DiskRecord &record) {
   record.state = kPendingState;
   record.crc = crc32(reinterpret_cast<const uint8_t *>(&record),
                      offsetof(DiskRecord, crc));
+}
+
+inline bool storeBranchTemperature(DiskRecord &record, float temperature_c) {
+  if (!std::isfinite(temperature_c) ||
+      temperature_c < -55.0F || temperature_c > 125.0F) {
+    return false;
+  }
+  const long scaled = std::lround(temperature_c * 100.0F);
+  const int16_t stored = static_cast<int16_t>(scaled);
+  std::memcpy(record.reserved, &stored, sizeof(stored));
+  record.flags |= kHasBranchTemperatureFlag;
+  return true;
+}
+
+inline bool hasBranchTemperature(const DiskRecord &record) {
+  return (record.flags & kHasBranchTemperatureFlag) != 0;
+}
+
+inline float loadBranchTemperature(const DiskRecord &record) {
+  int16_t stored = 0;
+  std::memcpy(&stored, record.reserved, sizeof(stored));
+  return static_cast<float>(stored) / 100.0F;
 }
 
 inline void finalizeRecordV1(DiskRecordV1 &record) {
