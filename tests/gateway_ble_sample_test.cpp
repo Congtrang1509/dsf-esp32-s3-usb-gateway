@@ -1,7 +1,7 @@
 #include <cassert>
 #include <cstring>
 
-#include "gateway_ble_sample.h"
+#include "../main/gateway_ble_sample.h"
 
 int main() {
   dsf_gateway_ble::Sample sample{};
@@ -16,6 +16,8 @@ int main() {
   sample.has_air = true;
   sample.air_temperature_c = 28.4F;
   sample.air_humidity_percent = 73.2F;
+  sample.has_branch_temperature = true;
+  sample.branch_temperature_c = 27.56F;
 
   char body[256];
   assert(dsf_gateway_ble::serialize(sample, body, sizeof(body)));
@@ -23,11 +25,14 @@ int main() {
   assert(std::strstr(body, "\"moisture\":84.0") != nullptr);
   assert(std::strstr(body, "\"airTemperature\":28.4") != nullptr);
   assert(std::strstr(body, "\"airHumidity\":73.2") != nullptr);
+  assert(std::strstr(body, "\"branchTemperature\":27.56") != nullptr);
 
   sample.has_air = false;
+  sample.has_branch_temperature = false;
   assert(dsf_gateway_ble::serialize(sample, body, sizeof(body)));
   assert(std::strstr(body, "\"airTemperature\":null") != nullptr);
   assert(std::strstr(body, "\"airHumidity\":null") != nullptr);
+  assert(std::strstr(body, "\"branchTemperature\":null") != nullptr);
 
   char too_small[8];
   assert(!dsf_gateway_ble::serialize(sample, too_small, sizeof(too_small)));
