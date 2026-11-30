@@ -18,6 +18,8 @@ struct Snapshot {
   bool has_air = false;
   float air_temperature_c = 0;
   float air_humidity_percent = 0;
+  bool has_branch_temperature = false;
+  float branch_temperature_c = 0;
 };
 
 constexpr uint8_t kRequiredStableReadings = 3;
@@ -26,6 +28,7 @@ constexpr float kTemperatureChangeC = 0.5f;
 constexpr float kPhChange = 0.2f;
 constexpr uint16_t kEcChangeUsCm = 50;
 constexpr float kAirHumidityChangePercent = 3.0f;
+constexpr float kBranchTemperatureChangeC = 0.5f;
 constexpr uint16_t kNutrientMinimumChangeMgKg = 20;
 constexpr uint16_t kNutrientChangePercent = 10;
 
@@ -44,7 +47,8 @@ inline bool nutrientChanged(uint16_t previous, uint16_t current) {
 inline bool materiallyChanged(const Snapshot &previous,
                               const Snapshot &current) {
   if (previous.has_soil != current.has_soil ||
-      previous.has_air != current.has_air) {
+      previous.has_air != current.has_air ||
+      previous.has_branch_temperature != current.has_branch_temperature) {
     return true;
   }
 
@@ -68,7 +72,11 @@ inline bool materiallyChanged(const Snapshot &previous,
        std::fabs(current.air_humidity_percent -
                  previous.air_humidity_percent) >=
            kAirHumidityChangePercent);
-  return soil_changed || air_changed;
+  const bool branch_temperature_changed =
+      current.has_branch_temperature &&
+      std::fabs(current.branch_temperature_c -
+                previous.branch_temperature_c) >= kBranchTemperatureChangeC;
+  return soil_changed || air_changed || branch_temperature_changed;
 }
 
 class SampleChangePolicy {
