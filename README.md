@@ -191,7 +191,7 @@ Với đầu dò có màu dây như ảnh sản phẩm:
 SHT40 chỉ nhận nguồn **1,08–3,6 V**: cấp từ **3V3**, tuyệt đối không nối dây đỏ
 vào 5V. Màu dây có thể khác giữa nhà bán; đối chiếu nhãn SDA/SCL/VCC/GND của
 đúng đầu dò, không chỉ dựa vào màu. Firmware dùng I²C 100 kHz, thử địa chỉ
-0x44 và 0x45, đọc mỗi 10 giây và kiểm tra CRC trước khi nhận mẫu. Nếu đầu dò
+0x44, 0x45 và 0x46, đọc mỗi 10 giây và kiểm tra CRC trước khi nhận mẫu. Nếu đầu dò
 không phản hồi, log sẽ báo tìm SHT40 không thành công và phần đo đất vẫn hoạt
 động bình thường. Internal pull-up của ESP32 được bật; dây dài hoặc đầu dò không
 có điện trở kéo lên có thể cần điện trở ngoài khoảng 4,7 kΩ từ SDA/SCL lên 3V3.

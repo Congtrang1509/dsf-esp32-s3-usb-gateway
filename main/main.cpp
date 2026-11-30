@@ -56,6 +56,7 @@ constexpr gpio_num_t SHT40_SDA_GPIO = GPIO_NUM_4;
 constexpr gpio_num_t SHT40_SCL_GPIO = GPIO_NUM_5;
 constexpr uint8_t SHT40_PRIMARY_ADDRESS = 0x44;
 constexpr uint8_t SHT40_SECONDARY_ADDRESS = 0x45;
+constexpr uint8_t SHT40_TERTIARY_ADDRESS = 0x46;
 
 constexpr char NUS_SERVICE_UUID[] = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 constexpr char NUS_RX_UUID[]      = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
@@ -484,6 +485,7 @@ bool connect_sht40() {
   const uint8_t addresses[] = {
       SHT40_PRIMARY_ADDRESS,
       SHT40_SECONDARY_ADDRESS,
+      SHT40_TERTIARY_ADDRESS,
   };
   for (uint8_t address : addresses) {
     const esp_err_t probe_error =
