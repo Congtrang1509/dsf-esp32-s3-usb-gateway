@@ -20,6 +20,8 @@ static SensorSample sample(float moisture) {
   value.has_air = true;
   value.air_temperature_c = 28.2F;
   value.air_humidity_percent = 70.4F;
+  value.has_branch_temperature = true;
+  value.branch_temperature_c = 29.12F;
   return value;
 }
 
@@ -41,6 +43,8 @@ int main() {
   assert(first.has_air);
   assert(std::fabs(first.air_temperature_c - 28.2F) < 0.01F);
   assert(std::fabs(first.air_humidity_percent - 70.4F) < 0.01F);
+  assert(first.has_branch_temperature);
+  assert(std::fabs(first.branch_temperature_c - 29.12F) < 0.01F);
   assert(first.recorded_at_seconds == 1'800'000'000);
   assert(std::strlen(first.id) == 36);
 
@@ -54,6 +58,8 @@ int main() {
   assert(afterRestart.peekOldest(second));
   assert(second.sequence == 2);
   assert(second.moisture_percent == 51);
+  assert(second.has_branch_temperature);
+  assert(std::fabs(second.branch_temperature_c - 29.12F) < 0.01F);
 
   assert(afterRestart.append(sample(53), 4, 1'800'000'900));
   assert(afterRestart.pendingCount() == 3);
@@ -91,6 +97,7 @@ int main() {
   assert(migrated_sample.sequence == 77);
   assert(migrated_sample.has_soil);
   assert(!migrated_sample.has_air);
+  assert(!migrated_sample.has_branch_temperature);
   assert(std::fabs(migrated_sample.moisture_percent - 61.4F) < 0.01F);
   assert(std::fabs(migrated_sample.temperature_c - 24.8F) < 0.01F);
   assert(migrated_sample.has_fertility);
@@ -109,6 +116,7 @@ int main() {
   assert(airOnlySpool.peekOldest(airOnlyQueued));
   assert(!airOnlyQueued.has_soil);
   assert(airOnlyQueued.has_air);
+  assert(!airOnlyQueued.has_branch_temperature);
   assert(std::fabs(airOnlyQueued.air_temperature_c - 27.6F) < 0.01F);
   assert(std::fabs(airOnlyQueued.air_humidity_percent - 83.2F) < 0.01F);
   return 0;
