@@ -21,12 +21,14 @@ Firmware thực hiện đồng thời:
    Wi-Fi/Internet trở lại.
 7. Đọc thêm SHT40 I²C để ghi nhiệt độ và độ ẩm không khí trong tán cây, độc lập
    với các chỉ số đất từ cảm biến USB.
+8. Đọc DS18B20 riêng trên GPIO18 để ghi nhiệt độ bề mặt cành.
 
 Với cảm biến đất đang hỗ trợ, thanh ghi đầu tiên là nhiệt độ đất có dấu (0,1 °C),
 thanh ghi thứ hai là độ ẩm đất (0,1%). Gateway phát hai giá trị này lần lượt
 thành `temperature` và `moisture`. SHT40 đo **không khí trong tán cây**, không
 đo nhiệt độ bề mặt cành; số đo xuất hiện thành `airTemperature` và `airHumidity`
-khi đầu dò SHT40 được nhận.
+khi đầu dò SHT40 được nhận. Nhiệt độ bề mặt cành là số đo riêng từ DS18B20,
+được gửi thành `branchTemperature`.
 
 ## 1. Phần mềm cần cài
 
@@ -230,10 +232,27 @@ Log bình thường:
 ```text
 I2C SHT40 san sang: SDA GPIO4, SCL GPIO5, 100 kHz
 Da tim thay SHT40 tai dia chi I2C 0x44
-SHT40 #12: nhiet do tan cay 27.4 C, do am 81.2 %
+SHT40 #12: nhiet do khong khi tan cay 27.4 C, do am 81.2 %
 ```
 
-## 8. Nếu không có dữ liệu
+## 8. Cảm biến nhiệt độ bề mặt cành DS18B20
+
+Đầu dò DS18B20 dùng giao tiếp 1-Wire, độc lập với SHT40 và cảm biến đất:
+
+| Chân DS18B20 | Kết nối ESP32-S3 |
+| --- | --- |
+| VDD | 3V3 |
+| GND | GND |
+| DQ / DATA | GPIO18 |
+
+Gắn điện trở kéo lên **4,7 kΩ giữa DQ và 3V3**. Không nối DQ vào 5V. Màu dây
+có thể khác theo nhà bán; hãy đối chiếu nhãn chân trên đúng đầu dò. Firmware
+đọc DS18B20 mỗi 10 giây, kiểm tra CRC và loại số đo cũ sau 30 giây. Log
+`DS18B20 #...: nhiet do be mat canh ...` xác nhận cảm biến đã đọc được; trong
+JSON, trường riêng là `branchTemperature`. `temperature` vẫn là nhiệt độ đất,
+còn `airTemperature` là nhiệt độ không khí từ SHT40.
+
+## 9. Nếu không có dữ liệu
 
 Gửi lại toàn bộ ba dòng đầu xuất hiện sau khi cắm cảm biến:
 
@@ -271,14 +290,15 @@ chỉ là bộ chia nguồn.
 Các giá trị địa chỉ và bản đồ mặc định nằm trong `main/gateway_config.h`;
 địa chỉ cảm biến mặc định là `0x01`, baudrate là `9600 8N1`.
 
-## 9. Lưu theo biến động và khi mất mạng
+## 10. Lưu theo biến động và khi mất mạng
 
-- Gateway so sánh các lần đọc cảm biến đất và SHT40, lưu khi thay đổi vượt ngưỡng qua
+- Gateway so sánh các lần đọc cảm biến đất, SHT40 và DS18B20, lưu khi thay đổi vượt ngưỡng qua
   3 lần đọc hợp lệ liên tiếp. Ngưỡng mặc định: độ ẩm đất 2 điểm %, nhiệt độ đất
-  0,5 °C, pH 0,2, EC 50 µS/cm; nhiệt độ tán cây 0,5 °C, độ ẩm tán cây 3 điểm %;
-  N/P/K cần đổi ít nhất 20 mg/kg và khoảng 10%.
+  0,5 °C, pH 0,2, EC 50 µS/cm; nhiệt độ không khí và nhiệt độ bề mặt cành
+  0,5 °C, độ ẩm không khí 3 điểm %; N/P/K cần đổi ít nhất 20 mg/kg và khoảng 10%.
 - SHT40 được đọc 10 giây/lần; dữ liệu không còn mới sau 30 giây sẽ bị loại khỏi
   mẫu tiếp theo, không dùng lại số đo không còn cập nhật.
+- DS18B20 được đọc 10 giây/lần; nhiệt độ cành không được thay thế bằng số đo SHT40.
 - Khi gateway có Wi-Fi và có số đo đất mới, gateway gửi một mẫu live lên
   dashboard mỗi 10 giây. Mẫu này dùng endpoint tạm thời, chỉ phát SSE khi có
   người đang mở dashboard của vườn và không tạo bản ghi lịch sử trên máy chủ.
@@ -310,11 +330,19 @@ Kiểm thử định dạng bản ghi queue trên máy tính có `g++`:
 g++ -std=c++17 tests/gateway_live_sample_test.cpp \
   -o /tmp/gateway-live-sample-test
 /tmp/gateway-live-sample-test
+g++ -std=c++17 tests/gateway_ble_sample_test.cpp \
+  -o /tmp/gateway-ble-sample-test
+/tmp/gateway-ble-sample-test
+g++ -std=c++17 tests/ds18b20_codec_test.cpp -o /tmp/ds18b20-codec-test
+/tmp/ds18b20-codec-test
 g++ -std=c++17 tests/sample_spool_record_test.cpp -o /tmp/sample-spool-test
 /tmp/sample-spool-test
 g++ -std=c++17 tests/sample_change_policy_test.cpp \
   -o /tmp/sample-change-policy-test
 /tmp/sample-change-policy-test
+g++ -std=c++17 -I main tests/soil_modbus_registers_test.cpp \
+  -o /tmp/soil-modbus-registers-test
+/tmp/soil-modbus-registers-test
 g++ -std=c++17 tests/sht40_protocol_test.cpp -o /tmp/sht40-protocol-test
 /tmp/sht40-protocol-test
 g++ -std=c++17 -I tests/stubs -I main main/sample_spool.cpp \
