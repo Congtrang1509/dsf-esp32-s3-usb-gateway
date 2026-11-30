@@ -34,6 +34,7 @@
 #include "usb/vcp_ftdi.h"
 
 #include "gateway_config.h"
+#include "sample_change_policy.h"
 #include "sample_spool.h"
 
 extern "C" {
@@ -1001,6 +1002,24 @@ uint32_t milliseconds_until(TickType_t deadline) {
   return static_cast<uint32_t>(deadline - now) * portTICK_PERIOD_MS;
 }
 
+uint32_t milliseconds_since(TickType_t start) {
+  return static_cast<uint32_t>(xTaskGetTickCount() - start) *
+         portTICK_PERIOD_MS;
+}
+
+dsf_sample_change::Snapshot to_change_snapshot(
+    const SensorReading &reading) {
+  dsf_sample_change::Snapshot snapshot{};
+  snapshot.moisture_percent = reading.moisture_percent;
+  snapshot.temperature_c = reading.temperature_c;
+  snapshot.ec_us_cm = reading.ec_us_cm;
+  snapshot.ph = reading.ph;
+  snapshot.nitrogen_mg_kg = reading.nitrogen_mg_kg;
+  snapshot.phosphorus_mg_kg = reading.phosphorus_mg_kg;
+  snapshot.potassium_mg_kg = reading.potassium_mg_kg;
+  return snapshot;
+}
+
 void wifi_upload_task(void *) {
   ProvisioningConfig provisioning;
   if (!sample_spool_ready) {
@@ -1013,14 +1032,19 @@ void wifi_upload_task(void *) {
     return;
   }
 
-  TickType_t next_capture_at = xTaskGetTickCount();
-  TickType_t next_wifi_retry_at =
-      xTaskGetTickCount() + pdMS_TO_TICKS(reconnect_delay_ms);
-  uint32_t last_captured_reading_sequence = 0;
   uint32_t reconnect_delay_ms = 2000;
   uint32_t upload_retry_delay_ms = 1000;
-  const uint32_t max_pending =
-      (30U * 24U * 60U * 60U * 1000U) / DSF_WIFI_UPLOAD_INTERVAL_MS;
+  const uint32_t max_pending = 0xFFFFFFFFU;
+  TickType_t next_heartbeat_at = xTaskGetTickCount();
+  TickType_t next_capture_retry_at = xTaskGetTickCount();
+  TickType_t next_wifi_retry_at =
+      xTaskGetTickCount() + pdMS_TO_TICKS(reconnect_delay_ms);
+  TickType_t last_sample_capture_at = 0;
+  uint32_t last_processed_reading_sequence = 0;
+  uint32_t last_captured_reading_sequence = 0;
+  bool has_captured_reading = false;
+  bool capture_retry_pending = false;
+  dsf_sample_change::SampleChangePolicy change_policy;
 
   while (true) {
     SensorReading current_reading;
@@ -1028,50 +1052,92 @@ void wifi_upload_task(void *) {
     current_reading = latest_reading;
     xSemaphoreGive(reading_mutex);
 
-    const uint32_t until_capture_ms = milliseconds_until(next_capture_at);
-    if (until_capture_ms == 0) {
-      if (current_reading.valid &&
-          current_reading.sequence != last_captured_reading_sequence) {
-        uint32_t sequence = 0;
-        if (next_sample_sequence(sequence)) {
-          dsf_sample_spool::SensorSample sample{};
-          sample.moisture_percent = current_reading.moisture_percent;
-          sample.temperature_c = current_reading.temperature_c;
-          sample.ph = current_reading.ph;
-          sample.ec_us_cm = current_reading.ec_us_cm;
-          sample.nitrogen_mg_kg = current_reading.nitrogen_mg_kg;
-          sample.phosphorus_mg_kg = current_reading.phosphorus_mg_kg;
-          sample.potassium_mg_kg = current_reading.potassium_mg_kg;
-          sample.fertility = current_reading.fertility;
-          sample.has_fertility = current_reading.has_fertility;
-          const uint64_t recorded_at = current_utc_seconds();
-          if (recorded_at == 0) {
-            ESP_LOGW(TAG, "Chua dong bo gio; mau se dung thoi diem may chu nhan");
-          }
-          if (sample_spool.append(sample, sequence, recorded_at)) {
-            ESP_LOGI(TAG, "Da luu mau #%lu vao hang doi (%lu mau cho gui)",
-                     static_cast<unsigned long>(sequence),
-                     static_cast<unsigned long>(sample_spool.pendingCount()));
-          } else {
-            ESP_LOGE(TAG, "Khong luu duoc mau #%lu vao flash queue",
-                     static_cast<unsigned long>(sequence));
-          }
-        } else {
-          ESP_LOGE(TAG, "Khong cap nhat duoc sequence trong NVS; bo qua mau");
+    const dsf_sample_change::Snapshot snapshot =
+        to_change_snapshot(current_reading);
+    bool stable_change_detected = false;
+    if (current_reading.valid &&
+        current_reading.sequence != last_processed_reading_sequence) {
+      last_processed_reading_sequence = current_reading.sequence;
+      stable_change_detected = change_policy.observe(snapshot);
+    }
+
+    const TickType_t now = xTaskGetTickCount();
+    const bool fresh_reading =
+        current_reading.valid &&
+        current_reading.sequence != last_captured_reading_sequence;
+    const bool heartbeat_due =
+        milliseconds_until(next_heartbeat_at) == 0;
+    const bool event_cooldown_complete =
+        !has_captured_reading ||
+        milliseconds_since(last_sample_capture_at) >=
+            DSF_SAMPLE_CHANGE_MIN_INTERVAL_MS;
+    const bool sample_due =
+        fresh_reading &&
+        (!has_captured_reading || heartbeat_due ||
+         (stable_change_detected && event_cooldown_complete));
+
+    if (heartbeat_due && !fresh_reading) {
+      next_heartbeat_at = now + pdMS_TO_TICKS(1000);
+    }
+
+    if (sample_due &&
+        milliseconds_until(next_capture_retry_at) == 0) {
+      uint32_t sequence = 0;
+      bool stored = false;
+      if (next_sample_sequence(sequence)) {
+        dsf_sample_spool::SensorSample sample{};
+        sample.moisture_percent = current_reading.moisture_percent;
+        sample.temperature_c = current_reading.temperature_c;
+        sample.ph = current_reading.ph;
+        sample.ec_us_cm = current_reading.ec_us_cm;
+        sample.nitrogen_mg_kg = current_reading.nitrogen_mg_kg;
+        sample.phosphorus_mg_kg = current_reading.phosphorus_mg_kg;
+        sample.potassium_mg_kg = current_reading.potassium_mg_kg;
+        sample.fertility = current_reading.fertility;
+        sample.has_fertility = current_reading.has_fertility;
+        const uint64_t recorded_at = current_utc_seconds();
+        if (recorded_at == 0) {
+          ESP_LOGW(TAG, "Chua dong bo gio; mau se dung thoi diem may chu nhan");
         }
-        last_captured_reading_sequence = current_reading.sequence;
-        next_capture_at = xTaskGetTickCount() +
-            pdMS_TO_TICKS(DSF_WIFI_UPLOAD_INTERVAL_MS);
+        stored = sample_spool.append(sample, sequence, recorded_at);
+        if (stored) {
+          ESP_LOGI(TAG, "Da luu mau #%lu vao hang doi (%lu mau cho gui)",
+                   static_cast<unsigned long>(sequence),
+                   static_cast<unsigned long>(sample_spool.pendingCount()));
+          last_captured_reading_sequence = current_reading.sequence;
+          last_sample_capture_at = now;
+          has_captured_reading = true;
+          change_policy.markStored(snapshot);
+          next_heartbeat_at =
+              now + pdMS_TO_TICKS(DSF_HISTORY_HEARTBEAT_INTERVAL_MS);
+          next_capture_retry_at = now;
+          capture_retry_pending = false;
+        } else {
+          ESP_LOGE(TAG, "Khong luu duoc mau #%lu vao flash queue",
+                   static_cast<unsigned long>(sequence));
+        }
       } else {
-        next_capture_at = xTaskGetTickCount() + pdMS_TO_TICKS(1000);
+        ESP_LOGE(TAG, "Khong cap nhat duoc sequence trong NVS; se thu lai");
+      }
+      if (!stored) {
+        next_capture_retry_at = now + pdMS_TO_TICKS(5000);
+        capture_retry_pending = true;
       }
     }
 
     EventBits_t bits = xEventGroupGetBits(wifi_events);
     if ((bits & WIFI_CONNECTED_BIT) == 0) {
-      const uint32_t capture_wait_ms = milliseconds_until(next_capture_at);
+      const uint32_t capture_wait_ms =
+          milliseconds_until(next_heartbeat_at);
       const uint32_t retry_wait_ms = milliseconds_until(next_wifi_retry_at);
-      const uint32_t wait_ms = std::min(capture_wait_ms, retry_wait_ms);
+      uint32_t wait_ms = std::min(retry_wait_ms, 2000U);
+      if (capture_wait_ms > 0) {
+        wait_ms = std::min(wait_ms, capture_wait_ms);
+      }
+      if (capture_retry_pending) {
+        wait_ms = std::min(
+            wait_ms, milliseconds_until(next_capture_retry_at));
+      }
       // Wait for reconnection instead of sleeping blindly. A Wi-Fi event can
       // restore the connection during the backoff; calling esp_wifi_connect()
       // afterward while already connected produces a misleading driver warning.
@@ -1117,8 +1183,16 @@ void wifi_upload_task(void *) {
         upload_retry_delay_ms = 1000;
         vTaskDelay(pdMS_TO_TICKS(250));
       } else {
-        const uint32_t capture_wait_ms = milliseconds_until(next_capture_at);
-        const uint32_t wait_ms = std::min(upload_retry_delay_ms, capture_wait_ms);
+        const uint32_t capture_wait_ms =
+            milliseconds_until(next_heartbeat_at);
+        uint32_t wait_ms = std::min(upload_retry_delay_ms, 2000U);
+        if (capture_wait_ms > 0) {
+          wait_ms = std::min(wait_ms, capture_wait_ms);
+        }
+        if (capture_retry_pending) {
+          wait_ms = std::min(
+              wait_ms, milliseconds_until(next_capture_retry_at));
+        }
         if (wait_ms > 0) {
           xEventGroupWaitBits(wifi_events, WIFI_FAILED_BIT, pdFALSE, pdFALSE,
                               pdMS_TO_TICKS(wait_ms));
@@ -1129,10 +1203,19 @@ void wifi_upload_task(void *) {
       continue;
     }
 
-    const uint32_t capture_wait_ms = milliseconds_until(next_capture_at);
+    const uint32_t capture_wait_ms =
+        milliseconds_until(next_heartbeat_at);
+    uint32_t wait_ms = 2000;
+    if (capture_wait_ms > 0) {
+      wait_ms = std::min(wait_ms, capture_wait_ms);
+    }
+    if (capture_retry_pending) {
+      wait_ms = std::min(
+          wait_ms, milliseconds_until(next_capture_retry_at));
+    }
+    if (wait_ms == 0) wait_ms = 1000;
     xEventGroupWaitBits(
-        wifi_events, WIFI_FAILED_BIT, pdFALSE, pdFALSE,
-        pdMS_TO_TICKS(std::max<uint32_t>(capture_wait_ms, 1000)));
+        wifi_events, WIFI_FAILED_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(wait_ms));
   }
 }
 
@@ -1178,9 +1261,8 @@ extern "C" void app_main() {
   reading_mutex = xSemaphoreCreateMutex();
   configASSERT(app_queue && cdc_mutex && reading_mutex);
 
-  const uint32_t max_pending_samples =
-      (30U * 24U * 60U * 60U * 1000U) / DSF_WIFI_UPLOAD_INTERVAL_MS;
-  sample_spool_ready = sample_spool.init(max_pending_samples);
+  // SampleSpool clamps this to the usable record count of its flash partition.
+  sample_spool_ready = sample_spool.init(0xFFFFFFFFU);
   if (sample_spool_ready) {
     initialize_sample_sequence();
   } else {

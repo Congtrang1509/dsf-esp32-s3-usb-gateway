@@ -69,7 +69,7 @@ bool SampleSpool::append(const SensorSample &sample, uint32_t sequence,
   if (partition_ == nullptr || sequence == 0) return false;
   pruneToLimit();
   while (pending_.size() >= max_pending_) {
-    ESP_LOGW(TAG, "Queue reached its 30-day limit; dropping oldest sample");
+    ESP_LOGW(TAG, "Queue is full; dropping its oldest pending sample");
     if (!markAcknowledged(pending_.front().slot)) return false;
     pending_.erase(pending_.begin());
   }

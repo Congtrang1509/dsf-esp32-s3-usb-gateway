@@ -12,6 +12,7 @@
 #define DSF_MODBUS_NPK_REGISTER_COUNT 3
 #define DSF_SENSOR_BAUD_RATE     9600
 
-// Tạo mẫu lịch sử mỗi 5 phút; lưu tối đa 30 ngày nếu mất mạng.
-// BLE vẫn cập nhật sau mỗi lần đo Modbus hợp lệ.
-#define DSF_WIFI_UPLOAD_INTERVAL_MS (5 * 60 * 1000)
+// Lưu khi biến động đủ lớn và ổn định; tối thiểu 2 phút giữa hai mẫu.
+// Nếu ổn định, vẫn lưu một mẫu dự phòng mỗi 30 phút.
+#define DSF_SAMPLE_CHANGE_MIN_INTERVAL_MS (2 * 60 * 1000)
+#define DSF_HISTORY_HEARTBEAT_INTERVAL_MS (30 * 60 * 1000)
