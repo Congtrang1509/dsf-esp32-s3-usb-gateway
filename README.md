@@ -250,6 +250,9 @@ Các giá trị địa chỉ và bản đồ mặc định nằm trong `main/gat
   N/P/K cần đổi ít nhất 20 mg/kg và khoảng 10%.
 - SHT40 được đọc 10 giây/lần; dữ liệu không còn mới sau 30 giây sẽ bị loại khỏi
   mẫu tiếp theo, không dùng lại số đo không còn cập nhật.
+- Khi gateway có Wi-Fi và có số đo đất mới, gateway gửi một mẫu live lên
+  dashboard mỗi 10 giây. Mẫu này dùng endpoint tạm thời, chỉ phát SSE khi có
+  người đang mở dashboard của vườn và không tạo bản ghi lịch sử trên máy chủ.
 - Lần đọc 10 giây dùng để phát hiện biến động; lịch sử máy chủ chỉ ghi mẫu khi
   biến động vượt ngưỡng ổn định, tối thiểu cách nhau 2 phút, hoặc khi đến nhịp
   dự phòng 30 phút. Vì vậy không tạo một bản ghi lịch sử cho mỗi lần đọc.
@@ -275,6 +278,9 @@ API key và các mẫu đang chờ gửi; lệnh đó xóa toàn bộ flash.
 Kiểm thử định dạng bản ghi queue trên máy tính có `g++`:
 
 ```bash
+g++ -std=c++17 tests/gateway_live_sample_test.cpp \
+  -o /tmp/gateway-live-sample-test
+/tmp/gateway-live-sample-test
 g++ -std=c++17 tests/sample_spool_record_test.cpp -o /tmp/sample-spool-test
 /tmp/sample-spool-test
 g++ -std=c++17 tests/sample_change_policy_test.cpp \
