@@ -70,7 +70,7 @@ constexpr char NVS_WIFI_SSID[] = "wifi_ssid";
 constexpr char NVS_WIFI_PASSWORD[] = "wifi_password";
 constexpr char NVS_API_KEY[] = "api_key";
 constexpr char NVS_SAMPLE_SEQUENCE[] = "sample_seq";
-constexpr gpio_num_t SETUP_BUTTON_GPIO = GPIO_NUM_0;
+constexpr char NVS_FORCE_PROVISIONING[] = "force_prov";
 
 struct SensorReading {
   float temperature_c = 0;
@@ -164,9 +164,84 @@ bool save_provisioning_config(const ProvisioningConfig &config) {
   esp_err_t error = nvs_set_str(handle, NVS_WIFI_SSID, config.wifi_ssid.c_str());
   if (error == ESP_OK) error = nvs_set_str(handle, NVS_WIFI_PASSWORD, config.wifi_password.c_str());
   if (error == ESP_OK) error = nvs_set_str(handle, NVS_API_KEY, config.api_key.c_str());
+  if (error == ESP_OK) error = nvs_set_u8(handle, NVS_FORCE_PROVISIONING, 0);
   if (error == ESP_OK) error = nvs_commit(handle);
   nvs_close(handle);
   return error == ESP_OK;
+}
+
+bool force_provisioning_requested() {
+  nvs_handle_t handle = 0;
+  if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) return false;
+  uint8_t requested = 0;
+  const bool force =
+      nvs_get_u8(handle, NVS_FORCE_PROVISIONING, &requested) == ESP_OK &&
+      requested == 1;
+  nvs_close(handle);
+  return force;
+}
+
+bool set_force_provisioning(bool requested) {
+  nvs_handle_t handle = 0;
+  if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return false;
+  esp_err_t error =
+      nvs_set_u8(handle, NVS_FORCE_PROVISIONING, requested ? 1 : 0);
+  if (error == ESP_OK) error = nvs_commit(handle);
+  nvs_close(handle);
+  return error == ESP_OK;
+}
+
+void serial_command_task(void *) {
+  char command[32] = {};
+  size_t command_length = 0;
+  ESP_LOGI(TAG, "Lenh console: go wifi-setup, wifi-cancel hoac help");
+
+  while (true) {
+    const int character = std::getchar();
+    if (character == EOF) {
+      std::clearerr(stdin);
+      vTaskDelay(pdMS_TO_TICKS(50));
+      continue;
+    }
+
+    if (character == '\r' || character == '\n') {
+      command[command_length] = '\0';
+      if (std::strcmp(command, "wifi-setup") == 0) {
+        if (!set_force_provisioning(true)) {
+          ESP_LOGE(TAG, "Khong luu duoc yeu cau mo portal Wi-Fi");
+        } else {
+          ESP_LOGW(TAG, "Se mo portal DURIAN-SMART-SENSOR; dang khoi dong lai");
+          vTaskDelay(pdMS_TO_TICKS(300));
+          esp_restart();
+        }
+      } else if (std::strcmp(command, "wifi-cancel") == 0) {
+        if (!set_force_provisioning(false)) {
+          ESP_LOGE(TAG, "Khong huy duoc yeu cau mo portal Wi-Fi");
+        } else {
+          ESP_LOGI(TAG, "Da huy portal; dang khoi dong lai voi Wi-Fi da luu");
+          vTaskDelay(pdMS_TO_TICKS(300));
+          esp_restart();
+        }
+      } else if (std::strcmp(command, "help") == 0) {
+        ESP_LOGI(TAG, "wifi-setup: mo portal; wifi-cancel: quay lai Wi-Fi da luu");
+      } else if (command_length > 0) {
+        ESP_LOGW(TAG, "Lenh khong ro; go help de xem lenh ho tro");
+      }
+      command_length = 0;
+      command[0] = '\0';
+      continue;
+    }
+
+    if (character == '\b' || character == 0x7f) {
+      if (command_length > 0) command[--command_length] = '\0';
+      continue;
+    }
+    if (character >= 32 && character <= 126 &&
+        command_length < sizeof(command) - 1) {
+      command[command_length++] = static_cast<char>(character);
+      command[command_length] = '\0';
+    }
+  }
 }
 
 bool save_sample_sequence(uint32_t sequence) {
@@ -204,18 +279,6 @@ uint64_t current_utc_seconds() {
   const time_t now = std::time(nullptr);
   if (now < 1577836800 || now > 4102444800) return 0;
   return static_cast<uint64_t>(now);
-}
-
-bool setup_button_is_held() {
-  gpio_config_t button_config = {};
-  button_config.pin_bit_mask = 1ULL << SETUP_BUTTON_GPIO;
-  button_config.mode = GPIO_MODE_INPUT;
-  button_config.pull_up_en = GPIO_PULLUP_ENABLE;
-  button_config.pull_down_en = GPIO_PULLDOWN_DISABLE;
-  button_config.intr_type = GPIO_INTR_DISABLE;
-  gpio_config(&button_config);
-  vTaskDelay(pdMS_TO_TICKS(50));
-  return gpio_get_level(SETUP_BUTTON_GPIO) == 0;
 }
 
 uint16_t modbus_crc16(const uint8_t *data, size_t length) {
@@ -1537,13 +1600,15 @@ extern "C" void app_main() {
 
   init_nvs();
 
+  configASSERT(xTaskCreate(serial_command_task, "serial_cmd", 3072, nullptr,
+                           2, nullptr) == pdPASS);
+
   // BLE cần được phát ngay cả khi thiết bị chưa được provision Wi-Fi/API.
-  // Trước đây init_ble() nằm sau nhánh này, nên firmware mới nạp lần đầu
-  // chỉ mở AP DURIAN-SMART-SENSOR và không thể được phát hiện bằng BLE.
   init_ble();
 
   ProvisioningConfig provisioning;
-  if (setup_button_is_held() || !load_provisioning_config(provisioning)) {
+  if (force_provisioning_requested() ||
+      !load_provisioning_config(provisioning)) {
     start_provisioning_portal();
     return;
   }
