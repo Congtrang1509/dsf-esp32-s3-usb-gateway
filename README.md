@@ -19,6 +19,8 @@ Firmware thực hiện đồng thời:
    một mẫu dự phòng mỗi 30 phút.
 6. Giữ mẫu trong flash khi mất mạng và tự gửi bù theo thứ tự khi
    Wi-Fi/Internet trở lại.
+7. Đọc thêm SHT40 I²C để ghi nhiệt độ và độ ẩm không khí trong tán cây, độc lập
+   với các chỉ số đất từ cảm biến USB.
 
 ## 1. Phần mềm cần cài
 
@@ -175,7 +177,34 @@ không xâu chuỗi nhiều hub.
 Không nối hai nguồn 5V đối đầu nhau và không đặt board trần ngoài trời. Dùng hộp
 IP65, đầu cáp chống nước, cầu chì nhỏ ở nguồn vào và bộ hạ áp ổn định.
 
-## 7. Nếu không có dữ liệu
+## 7. Cảm biến nhiệt độ và độ ẩm tán cây SHT40
+
+Với đầu dò có màu dây như ảnh sản phẩm:
+
+| Dây SHT40 | Kết nối ESP32-S3 |
+| --- | --- |
+| Đỏ (VCC) | 3V3 |
+| Đen (GND) | GND |
+| Xanh lá (SDA) | GPIO4 |
+| Vàng (SCL) | GPIO5 |
+
+SHT40 chỉ nhận nguồn **1,08–3,6 V**: cấp từ **3V3**, tuyệt đối không nối dây đỏ
+vào 5V. Màu dây có thể khác giữa nhà bán; đối chiếu nhãn SDA/SCL/VCC/GND của
+đúng đầu dò, không chỉ dựa vào màu. Firmware dùng I²C 100 kHz, thử địa chỉ
+0x44 và 0x45, đọc mỗi 10 giây và kiểm tra CRC trước khi nhận mẫu. Nếu đầu dò
+không phản hồi, log sẽ báo tìm SHT40 không thành công và phần đo đất vẫn hoạt
+động bình thường. Internal pull-up của ESP32 được bật; dây dài hoặc đầu dò không
+có điện trở kéo lên có thể cần điện trở ngoài khoảng 4,7 kΩ từ SDA/SCL lên 3V3.
+
+Log bình thường:
+
+```text
+I2C SHT40 san sang: SDA GPIO4, SCL GPIO5, 100 kHz
+Da tim thay SHT40 tai dia chi I2C 0x44
+SHT40 #12: nhiet do tan cay 27.4 C, do am 81.2 %
+```
+
+## 8. Nếu không có dữ liệu
 
 Gửi lại toàn bộ ba dòng đầu xuất hiện sau khi cắm cảm biến:
 
@@ -213,13 +242,17 @@ chỉ là bộ chia nguồn.
 Các giá trị địa chỉ và bản đồ mặc định nằm trong `main/gateway_config.h`;
 địa chỉ cảm biến mặc định là `0x01`, baudrate là `9600 8N1`.
 
-## 8. Lưu theo biến động và khi mất mạng
+## 9. Lưu theo biến động và khi mất mạng
 
-- Gateway so sánh các lần đọc cảm biến và lưu khi thay đổi vượt ngưỡng qua
+- Gateway so sánh các lần đọc cảm biến đất và SHT40, lưu khi thay đổi vượt ngưỡng qua
   3 lần đọc hợp lệ liên tiếp. Ngưỡng mặc định: độ ẩm đất 2 điểm %, nhiệt độ đất
-  0,5 °C, pH 0,2, EC 50 µS/cm; N/P/K cần đổi ít nhất 20 mg/kg và khoảng 10%.
-- Có tối thiểu 2 phút giữa hai mẫu để chống nhiễu và hạn chế ghi dồn. Nếu chỉ số
-  ổn định, gateway vẫn lưu mẫu mới nhất tối đa mỗi 30 phút.
+  0,5 °C, pH 0,2, EC 50 µS/cm; nhiệt độ tán cây 0,5 °C, độ ẩm tán cây 3 điểm %;
+  N/P/K cần đổi ít nhất 20 mg/kg và khoảng 10%.
+- SHT40 được đọc 10 giây/lần; dữ liệu không còn mới sau 30 giây sẽ bị loại khỏi
+  mẫu tiếp theo, không dùng lại số đo không còn cập nhật.
+- Lần đọc 10 giây dùng để phát hiện biến động; lịch sử máy chủ chỉ ghi mẫu khi
+  biến động vượt ngưỡng ổn định, tối thiểu cách nhau 2 phút, hoặc khi đến nhịp
+  dự phòng 30 phút. Vì vậy không tạo một bản ghi lịch sử cho mỗi lần đọc.
 - Không lưu từng lần đọc Modbus 2 giây, không dùng chỉ số độ phì tham khảo làm
   điều kiện kích hoạt và không lưu dữ liệu demo BLE.
 - Mẫu được ghi vào phân vùng flash riêng 1 MiB; cấu hình Wi-Fi/API key trong
@@ -247,6 +280,8 @@ g++ -std=c++17 tests/sample_spool_record_test.cpp -o /tmp/sample-spool-test
 g++ -std=c++17 tests/sample_change_policy_test.cpp \
   -o /tmp/sample-change-policy-test
 /tmp/sample-change-policy-test
+g++ -std=c++17 tests/sht40_protocol_test.cpp -o /tmp/sht40-protocol-test
+/tmp/sht40-protocol-test
 g++ -std=c++17 -I tests/stubs -I main main/sample_spool.cpp \
   tests/sample_spool_host_stubs.cpp tests/sample_spool_test.cpp \
   -o /tmp/sample-spool-queue-test

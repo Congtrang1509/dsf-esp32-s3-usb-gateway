@@ -8,6 +8,7 @@ using dsf_sample_change::Snapshot;
 
 Snapshot baseline() {
   Snapshot value{};
+  value.has_soil = true;
   value.moisture_percent = 50.0f;
   value.temperature_c = 25.0f;
   value.ec_us_cm = 500;
@@ -55,5 +56,33 @@ int main() {
   assert(!policy.observe(temporary_spike));
   assert(!policy.observe(temporary_spike));
   assert(policy.observe(temporary_spike));
+  policy.markStored(temporary_spike);
+
+  Snapshot canopy = temporary_spike;
+  canopy.has_air = true;
+  canopy.air_temperature_c = 26.0f;
+  canopy.air_humidity_percent = 80.0f;
+  assert(!policy.observe(canopy));
+  assert(!policy.observe(canopy));
+  assert(policy.observe(canopy));
+  policy.markStored(canopy);
+
+  Snapshot humidity_change = canopy;
+  humidity_change.air_humidity_percent += 3.1f;
+  assert(!policy.observe(humidity_change));
+  assert(!policy.observe(humidity_change));
+  assert(policy.observe(humidity_change));
+
+  SampleChangePolicy air_only_policy;
+  Snapshot air_only{};
+  air_only.has_air = true;
+  air_only.air_temperature_c = 27.0f;
+  air_only.air_humidity_percent = 76.0f;
+  assert(air_only_policy.observe(air_only));
+  air_only_policy.markStored(air_only);
+  air_only.air_temperature_c += 0.6f;
+  assert(!air_only_policy.observe(air_only));
+  assert(!air_only_policy.observe(air_only));
+  assert(air_only_policy.observe(air_only));
   return 0;
 }

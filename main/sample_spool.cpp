@@ -1,6 +1,7 @@
 #include "sample_spool.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <vector>
@@ -13,6 +14,19 @@ namespace {
 
 constexpr char TAG[] = "DSF-SPOOL";
 constexpr size_t kFlashSectorSize = 4096;
+
+uint16_t toUnsignedTenths(float value, float maximum) {
+  const long scaled = std::lround(value * 10.0f);
+  const long max_scaled = std::lround(maximum * 10.0f);
+  return static_cast<uint16_t>(std::clamp(scaled, 0L, max_scaled));
+}
+
+int16_t toSignedTenths(float value, float minimum, float maximum) {
+  const long scaled = std::lround(value * 10.0f);
+  const long min_scaled = std::lround(minimum * 10.0f);
+  const long max_scaled = std::lround(maximum * 10.0f);
+  return static_cast<int16_t>(std::clamp(scaled, min_scaled, max_scaled));
+}
 
 bool sequenceLess(uint32_t left, uint32_t right) {
   return static_cast<int32_t>(left - right) < 0;
@@ -86,15 +100,23 @@ bool SampleSpool::append(const SensorSample &sample, uint32_t sequence,
   esp_fill_random(record.sample_id, sizeof(record.sample_id));
   record.sample_id[6] = (record.sample_id[6] & 0x0F) | 0x40;
   record.sample_id[8] = (record.sample_id[8] & 0x3F) | 0x80;
-  record.moisture_percent = sample.moisture_percent;
-  record.temperature_c = sample.temperature_c;
-  record.ph = sample.ph;
-  record.ec_us_cm = sample.ec_us_cm;
+  record.moisture_percent_x10 =
+      toUnsignedTenths(sample.moisture_percent, 100.0f);
+  record.soil_temperature_c_x10 =
+      toSignedTenths(sample.temperature_c, -40.0f, 125.0f);
+  record.soil_ph_x10 =
+      static_cast<uint8_t>(toUnsignedTenths(sample.ph, 14.0f));
+  record.soil_ec_us_cm = sample.ec_us_cm;
   record.nitrogen_mg_kg = sample.nitrogen_mg_kg;
   record.phosphorus_mg_kg = sample.phosphorus_mg_kg;
   record.potassium_mg_kg = sample.potassium_mg_kg;
   record.fertility = sample.fertility;
-  record.flags = sample.has_fertility ? 1 : 0;
+  record.air_temperature_c_x10 =
+      toSignedTenths(sample.air_temperature_c, -40.0f, 125.0f);
+  record.air_humidity_percent_x10 =
+      toUnsignedTenths(sample.air_humidity_percent, 100.0f);
+  record.flags = (sample.has_fertility ? 1 : 0) |
+                 (sample.has_soil ? 2 : 0) | (sample.has_air ? 4 : 0);
   finalizeRecord(record);
 
   if (!writeRecord(slot, record)) return false;
@@ -117,15 +139,23 @@ bool SampleSpool::peekOldest(QueuedSample &sample) {
 
   sample.sequence = record.sequence;
   sample.recorded_at_seconds = record.recorded_at_seconds;
-  sample.moisture_percent = record.moisture_percent;
-  sample.temperature_c = record.temperature_c;
-  sample.ph = record.ph;
-  sample.ec_us_cm = record.ec_us_cm;
+  sample.has_soil = (record.flags & 2) != 0;
+  sample.moisture_percent =
+      static_cast<float>(record.moisture_percent_x10) / 10.0f;
+  sample.temperature_c =
+      static_cast<float>(record.soil_temperature_c_x10) / 10.0f;
+  sample.ph = static_cast<float>(record.soil_ph_x10) / 10.0f;
+  sample.ec_us_cm = record.soil_ec_us_cm;
   sample.nitrogen_mg_kg = record.nitrogen_mg_kg;
   sample.phosphorus_mg_kg = record.phosphorus_mg_kg;
   sample.potassium_mg_kg = record.potassium_mg_kg;
   sample.fertility = record.fertility;
   sample.has_fertility = (record.flags & 1) != 0;
+  sample.has_air = (record.flags & 4) != 0;
+  sample.air_temperature_c =
+      static_cast<float>(record.air_temperature_c_x10) / 10.0f;
+  sample.air_humidity_percent =
+      static_cast<float>(record.air_humidity_percent_x10) / 10.0f;
   formatSampleId(record.sample_id, sample.id);
   return true;
 }
@@ -152,8 +182,50 @@ uint32_t SampleSpool::lastSequence() const {
 
 bool SampleSpool::readRecord(uint32_t slot, DiskRecord &record) const {
   if (partition_ == nullptr || slot >= slot_count_) return false;
-  return esp_partition_read(partition_, slot * sizeof(DiskRecord), &record,
-                            sizeof(record)) == ESP_OK;
+  uint8_t bytes[sizeof(DiskRecord)] = {};
+  if (esp_partition_read(partition_, slot * sizeof(DiskRecord), bytes,
+                         sizeof(bytes)) != ESP_OK) {
+    return false;
+  }
+
+  uint32_t magic = 0;
+  std::memcpy(&magic, bytes, sizeof(magic));
+  if (magic == kRecordMagic) {
+    std::memcpy(&record, bytes, sizeof(record));
+    return true;
+  }
+  if (magic != kRecordMagicV1) {
+    std::memcpy(&record, bytes, sizeof(record));
+    return true;
+  }
+
+  DiskRecordV1 legacy{};
+  std::memcpy(&legacy, bytes, sizeof(legacy));
+  if (!isRecordValidV1(legacy)) {
+    std::memcpy(&record, bytes, sizeof(record));
+    return true;
+  }
+
+  record = {};
+  record.sequence = legacy.sequence;
+  record.recorded_at_seconds = legacy.recorded_at_seconds;
+  std::memcpy(record.sample_id, legacy.sample_id, sizeof(record.sample_id));
+  record.moisture_percent_x10 =
+      toUnsignedTenths(legacy.moisture_percent, 100.0f);
+  record.soil_temperature_c_x10 =
+      toSignedTenths(legacy.temperature_c, -40.0f, 125.0f);
+  record.soil_ph_x10 =
+      static_cast<uint8_t>(toUnsignedTenths(legacy.ph, 14.0f));
+  record.soil_ec_us_cm = legacy.ec_us_cm;
+  record.nitrogen_mg_kg = legacy.nitrogen_mg_kg;
+  record.phosphorus_mg_kg = legacy.phosphorus_mg_kg;
+  record.potassium_mg_kg = legacy.potassium_mg_kg;
+  record.fertility = legacy.fertility;
+  record.flags = (legacy.flags & 1) | 2;
+  record.state = legacy.state;
+  finalizeRecord(record);
+  record.state = legacy.state;
+  return true;
 }
 
 bool SampleSpool::writeRecord(uint32_t slot, const DiskRecord &record) const {

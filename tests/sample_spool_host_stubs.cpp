@@ -4,6 +4,7 @@
 
 #include "esp_partition.h"
 #include "esp_random.h"
+#include "sample_spool_host_test.h"
 
 namespace {
 
@@ -21,6 +22,18 @@ void initialize_flash() {
 }
 
 }  // namespace
+
+void hostResetFlash() {
+  flash.fill(0xFF);
+  next_random_byte = 0;
+  initialized = true;
+}
+
+void hostWriteFlash(size_t offset, const void *data, size_t size) {
+  initialize_flash();
+  if (offset + size > flash.size()) return;
+  std::memcpy(flash.data() + offset, data, size);
+}
 
 const esp_partition_t *esp_partition_find_first(
     uint8_t, uint8_t, const char *label) {

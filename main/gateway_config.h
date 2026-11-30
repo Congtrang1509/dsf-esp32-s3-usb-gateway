@@ -16,3 +16,6 @@
 // Nếu ổn định, vẫn lưu một mẫu dự phòng mỗi 30 phút.
 #define DSF_SAMPLE_CHANGE_MIN_INTERVAL_MS (2 * 60 * 1000)
 #define DSF_HISTORY_HEARTBEAT_INTERVAL_MS (30 * 60 * 1000)
+#define DSF_SHT40_READ_INTERVAL_MS (10 * 1000)
+#define DSF_SHT40_MAX_AGE_MS (30 * 1000)
+#define DSF_SOIL_READING_MAX_AGE_MS (10 * 1000)

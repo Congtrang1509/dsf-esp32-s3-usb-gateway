@@ -1,12 +1,15 @@
 #include <cassert>
+#include <cmath>
 #include <cstring>
 
 #include "../main/sample_spool.h"
+#include "sample_spool_host_test.h"
 
 using namespace dsf_sample_spool;
 
 static SensorSample sample(float moisture) {
   SensorSample value;
+  value.has_soil = true;
   value.moisture_percent = moisture;
   value.temperature_c = 26.5F;
   value.ph = 6.8F;
@@ -14,6 +17,9 @@ static SensorSample sample(float moisture) {
   value.nitrogen_mg_kg = 321;
   value.phosphorus_mg_kg = 216;
   value.potassium_mg_kg = 392;
+  value.has_air = true;
+  value.air_temperature_c = 28.2F;
+  value.air_humidity_percent = 70.4F;
   return value;
 }
 
@@ -31,6 +37,10 @@ int main() {
   assert(spool.peekOldest(first));
   assert(first.sequence == 1);
   assert(first.moisture_percent == 50);
+  assert(first.has_soil);
+  assert(first.has_air);
+  assert(std::fabs(first.air_temperature_c - 28.2F) < 0.01F);
+  assert(std::fabs(first.air_humidity_percent - 70.4F) < 0.01F);
   assert(first.recorded_at_seconds == 1'800'000'000);
   assert(std::strlen(first.id) == 36);
 
@@ -53,5 +63,53 @@ int main() {
   QueuedSample retained_oldest;
   assert(afterRestart.peekOldest(retained_oldest));
   assert(retained_oldest.sequence == 3);
+
+  hostResetFlash();
+  DiskRecordV1 legacy{};
+  legacy.sequence = 77;
+  legacy.recorded_at_seconds = 1'800'001'500;
+  legacy.moisture_percent = 61.4F;
+  legacy.temperature_c = 24.8F;
+  legacy.ph = 6.7F;
+  legacy.ec_us_cm = 820;
+  legacy.nitrogen_mg_kg = 250;
+  legacy.phosphorus_mg_kg = 180;
+  legacy.potassium_mg_kg = 360;
+  legacy.fertility = 74;
+  legacy.flags = 1;
+  for (uint8_t i = 0; i < sizeof(legacy.sample_id); ++i) {
+    legacy.sample_id[i] = static_cast<uint8_t>(i + 20);
+  }
+  finalizeRecordV1(legacy);
+  hostWriteFlash(0, &legacy, sizeof(legacy));
+
+  SampleSpool migrated;
+  assert(migrated.init(10));
+  assert(migrated.pendingCount() == 1);
+  QueuedSample migrated_sample;
+  assert(migrated.peekOldest(migrated_sample));
+  assert(migrated_sample.sequence == 77);
+  assert(migrated_sample.has_soil);
+  assert(!migrated_sample.has_air);
+  assert(std::fabs(migrated_sample.moisture_percent - 61.4F) < 0.01F);
+  assert(std::fabs(migrated_sample.temperature_c - 24.8F) < 0.01F);
+  assert(migrated_sample.has_fertility);
+  assert(migrated_sample.recorded_at_seconds == 1'800'001'500);
+  assert(migrated.acknowledgeOldest(migrated_sample.id));
+
+  hostResetFlash();
+  SampleSpool airOnlySpool;
+  assert(airOnlySpool.init(10));
+  SensorSample airOnly;
+  airOnly.has_air = true;
+  airOnly.air_temperature_c = 27.6F;
+  airOnly.air_humidity_percent = 83.2F;
+  assert(airOnlySpool.append(airOnly, 1, 1'800'001'800));
+  QueuedSample airOnlyQueued;
+  assert(airOnlySpool.peekOldest(airOnlyQueued));
+  assert(!airOnlyQueued.has_soil);
+  assert(airOnlyQueued.has_air);
+  assert(std::fabs(airOnlyQueued.air_temperature_c - 27.6F) < 0.01F);
+  assert(std::fabs(airOnlyQueued.air_humidity_percent - 83.2F) < 0.01F);
   return 0;
 }

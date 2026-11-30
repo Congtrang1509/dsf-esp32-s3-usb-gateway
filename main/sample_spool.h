@@ -9,6 +9,7 @@
 namespace dsf_sample_spool {
 
 struct SensorSample {
+  bool has_soil = false;
   float moisture_percent = 0;
   float temperature_c = 0;
   float ph = 0;
@@ -18,6 +19,9 @@ struct SensorSample {
   uint16_t potassium_mg_kg = 0;
   uint16_t fertility = 0;
   bool has_fertility = false;
+  bool has_air = false;
+  float air_temperature_c = 0;
+  float air_humidity_percent = 0;
 };
 
 struct QueuedSample : SensorSample {

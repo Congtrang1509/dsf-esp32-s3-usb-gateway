@@ -23,6 +23,7 @@
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 #include "driver/gpio.h"
+#include "driver/i2c_master.h"
 
 #include "NimBLEDevice.h"
 
@@ -36,6 +37,7 @@
 #include "gateway_config.h"
 #include "sample_change_policy.h"
 #include "sample_spool.h"
+#include "sht40_protocol.h"
 
 extern "C" {
 extern const uint8_t provisioning_bg_start[] asm("_binary_provisioning_bg_jpg_start");
@@ -50,6 +52,10 @@ constexpr int USB_TX_TIMEOUT_MS = 1000;
 constexpr int MODBUS_POLL_INTERVAL_MS = 2000;
 constexpr size_t RX_CAPACITY = 256;
 constexpr uint8_t USB_HUB_DEVICE_CLASS = 0x09;
+constexpr gpio_num_t SHT40_SDA_GPIO = GPIO_NUM_4;
+constexpr gpio_num_t SHT40_SCL_GPIO = GPIO_NUM_5;
+constexpr uint8_t SHT40_PRIMARY_ADDRESS = 0x44;
+constexpr uint8_t SHT40_SECONDARY_ADDRESS = 0x45;
 
 constexpr char NUS_SERVICE_UUID[] = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 constexpr char NUS_RX_UUID[]      = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
@@ -74,6 +80,11 @@ struct SensorReading {
   uint16_t potassium_mg_kg = 0;
   uint16_t fertility = 0;
   bool has_fertility = false;
+  float air_temperature_c = 0;
+  float air_humidity_percent = 0;
+  TickType_t soil_updated_at = 0;
+  TickType_t air_updated_at = 0;
+  bool has_air_reading = false;
   bool valid = false;
   uint32_t sequence = 0;
 };
@@ -100,6 +111,8 @@ SemaphoreHandle_t cdc_mutex = nullptr;
 SemaphoreHandle_t reading_mutex = nullptr;
 EventGroupHandle_t wifi_events = nullptr;
 httpd_handle_t provisioning_server = nullptr;
+i2c_master_bus_handle_t sht40_bus = nullptr;
+i2c_master_dev_handle_t sht40_device = nullptr;
 dsf_sample_spool::SampleSpool sample_spool;
 uint32_t sample_sequence = 0;
 bool sntp_started = false;
@@ -334,6 +347,7 @@ void reading_to_ble_json(const SensorReading &reading, char *out, size_t capacit
 void reading_to_server_json(const dsf_sample_spool::QueuedSample &reading,
                             char *out, size_t capacity) {
   char recorded_at[25] = {};
+  char timestamp_json[32] = "null";
   if (reading.recorded_at_seconds > 0) {
     const time_t timestamp = static_cast<time_t>(reading.recorded_at_seconds);
     struct tm utc_time = {};
@@ -342,49 +356,66 @@ void reading_to_server_json(const dsf_sample_spool::QueuedSample &reading,
                     &utc_time);
     }
   }
+  if (recorded_at[0]) {
+    std::snprintf(timestamp_json, sizeof(timestamp_json), "\"%s\"", recorded_at);
+  }
 
-  const char *timestamp_json = recorded_at[0] ? recorded_at : nullptr;
-  const char *fertility_json = reading.has_fertility ? nullptr : "null";
-  char fertility_number[8] = {};
-  if (reading.has_fertility) {
-    std::snprintf(fertility_number, sizeof(fertility_number), "%u",
-                  reading.fertility);
-    fertility_json = fertility_number;
-  }
-  if (timestamp_json != nullptr) {
+  char soil_moisture_json[16] = "null";
+  char soil_temperature_json[16] = "null";
+  char soil_ph_json[16] = "null";
+  char soil_ec_json[16] = "null";
+  char air_temperature_json[16] = "null";
+  char air_humidity_json[16] = "null";
+  char fertility_json[16] = "null";
+  char depths_json[256] = "[]";
+
+  if (reading.has_soil) {
+    std::snprintf(soil_moisture_json, sizeof(soil_moisture_json), "%.1f",
+                  reading.moisture_percent);
+    std::snprintf(soil_temperature_json, sizeof(soil_temperature_json), "%.1f",
+                  reading.temperature_c);
+    std::snprintf(soil_ph_json, sizeof(soil_ph_json), "%.1f", reading.ph);
+    std::snprintf(soil_ec_json, sizeof(soil_ec_json), "%u",
+                  static_cast<unsigned>(reading.ec_us_cm));
+    if (reading.has_fertility) {
+      std::snprintf(fertility_json, sizeof(fertility_json), "%u",
+                    static_cast<unsigned>(reading.fertility));
+    }
     std::snprintf(
-        out, capacity,
-        "{\"readingId\":\"%s\",\"recordedAt\":\"%s\","
-        "\"soilMoisture\":%.1f,\"soilTemperature\":%.1f,"
-        "\"soilPh\":%.1f,\"soilEc\":%u,\"fertility\":%s,"
-        "\"depths\":[{\"depth\":15,\"moisture\":%.1f,"
-        "\"temperature\":%.1f,\"ec\":%u,\"ph\":%.1f,"
-        "\"n\":%u,\"p\":%u,\"k\":%u}]}",
-        reading.id, timestamp_json, reading.moisture_percent,
-        reading.temperature_c, reading.ph, reading.ec_us_cm, fertility_json,
-        reading.moisture_percent, reading.temperature_c, reading.ec_us_cm,
-        reading.ph, reading.nitrogen_mg_kg, reading.phosphorus_mg_kg,
-        reading.potassium_mg_kg);
-  } else {
-    std::snprintf(
-        out, capacity,
-        "{\"readingId\":\"%s\",\"recordedAt\":null,"
-        "\"soilMoisture\":%.1f,\"soilTemperature\":%.1f,"
-        "\"soilPh\":%.1f,\"soilEc\":%u,\"fertility\":%s,"
-        "\"depths\":[{\"depth\":15,\"moisture\":%.1f,"
-        "\"temperature\":%.1f,\"ec\":%u,\"ph\":%.1f,"
-        "\"n\":%u,\"p\":%u,\"k\":%u}]}",
-        reading.id, reading.moisture_percent, reading.temperature_c,
-        reading.ph, reading.ec_us_cm, fertility_json,
-        reading.moisture_percent, reading.temperature_c, reading.ec_us_cm,
-        reading.ph, reading.nitrogen_mg_kg, reading.phosphorus_mg_kg,
-        reading.potassium_mg_kg);
+        depths_json, sizeof(depths_json),
+        "[{\"depth\":15,\"moisture\":%.1f,\"temperature\":%.1f,"
+        "\"ec\":%u,\"ph\":%.1f,\"n\":%u,\"p\":%u,\"k\":%u}]",
+        reading.moisture_percent, reading.temperature_c,
+        static_cast<unsigned>(reading.ec_us_cm), reading.ph,
+        static_cast<unsigned>(reading.nitrogen_mg_kg),
+        static_cast<unsigned>(reading.phosphorus_mg_kg),
+        static_cast<unsigned>(reading.potassium_mg_kg));
   }
+  if (reading.has_air) {
+    std::snprintf(air_temperature_json, sizeof(air_temperature_json), "%.1f",
+                  reading.air_temperature_c);
+    std::snprintf(air_humidity_json, sizeof(air_humidity_json), "%.1f",
+                  reading.air_humidity_percent);
+  }
+  std::snprintf(
+      out, capacity,
+      "{\"readingId\":\"%s\",\"recordedAt\":%s,"
+      "\"soilMoisture\":%s,\"soilTemperature\":%s,"
+      "\"soilPh\":%s,\"soilEc\":%s,\"airTemperature\":%s,"
+      "\"airHumidity\":%s,\"fertility\":%s,\"depths\":%s}",
+      reading.id, timestamp_json, soil_moisture_json, soil_temperature_json,
+      soil_ph_json, soil_ec_json, air_temperature_json, air_humidity_json,
+      fertility_json, depths_json);
 }
 
 void publish_reading(const SensorReading &parsed) {
   SensorReading reading = parsed;
   xSemaphoreTake(reading_mutex, portMAX_DELAY);
+  reading.air_temperature_c = latest_reading.air_temperature_c;
+  reading.air_humidity_percent = latest_reading.air_humidity_percent;
+  reading.air_updated_at = latest_reading.air_updated_at;
+  reading.has_air_reading = latest_reading.has_air_reading;
+  reading.soil_updated_at = xTaskGetTickCount();
   reading.sequence = latest_reading.sequence + 1;
   latest_reading = reading;
   xSemaphoreGive(reading_mutex);
@@ -408,6 +439,122 @@ void publish_reading(const SensorReading &parsed) {
       }
       vTaskDelay(pdMS_TO_TICKS(12));
     }
+  }
+}
+
+void publish_air_reading(float temperature_c, float humidity_percent) {
+  xSemaphoreTake(reading_mutex, portMAX_DELAY);
+  latest_reading.air_temperature_c = temperature_c;
+  latest_reading.air_humidity_percent = humidity_percent;
+  latest_reading.air_updated_at = xTaskGetTickCount();
+  latest_reading.has_air_reading = true;
+  latest_reading.sequence += 1;
+  const uint32_t sequence = latest_reading.sequence;
+  xSemaphoreGive(reading_mutex);
+
+  ESP_LOGI(TAG, "SHT40 #%lu: nhiet do tan cay %.1f C, do am %.1f %%",
+           static_cast<unsigned long>(sequence), temperature_c,
+           humidity_percent);
+}
+
+bool init_sht40_bus() {
+  if (sht40_bus != nullptr) return true;
+
+  i2c_master_bus_config_t bus_config = {};
+  bus_config.i2c_port = I2C_NUM_0;
+  bus_config.sda_io_num = SHT40_SDA_GPIO;
+  bus_config.scl_io_num = SHT40_SCL_GPIO;
+  bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
+  bus_config.glitch_ignore_cnt = 7;
+  bus_config.flags.enable_internal_pullup = true;
+  const esp_err_t error = i2c_new_master_bus(&bus_config, &sht40_bus);
+  if (error != ESP_OK) {
+    ESP_LOGE(TAG, "Khong khoi tao duoc I2C cho SHT40: %s",
+             esp_err_to_name(error));
+    sht40_bus = nullptr;
+    return false;
+  }
+
+  ESP_LOGI(TAG, "I2C SHT40 san sang: SDA GPIO4, SCL GPIO5, 100 kHz");
+  return true;
+}
+
+bool connect_sht40() {
+  if (sht40_bus == nullptr) return false;
+  const uint8_t addresses[] = {
+      SHT40_PRIMARY_ADDRESS,
+      SHT40_SECONDARY_ADDRESS,
+  };
+  for (uint8_t address : addresses) {
+    const esp_err_t probe_error =
+        i2c_master_probe(sht40_bus, address, 100);
+    if (probe_error != ESP_OK) continue;
+
+    i2c_device_config_t device_config = {};
+    device_config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+    device_config.device_address = address;
+    device_config.scl_speed_hz = 100000;
+    const esp_err_t add_error =
+        i2c_master_bus_add_device(sht40_bus, &device_config, &sht40_device);
+    if (add_error == ESP_OK) {
+      ESP_LOGI(TAG, "Da tim thay SHT40 tai dia chi I2C 0x%02X", address);
+      return true;
+    }
+    ESP_LOGW(TAG, "Tim thay SHT40 nhung khong them duoc I2C device: %s",
+             esp_err_to_name(add_error));
+  }
+  return false;
+}
+
+void sht40_read_task(void *) {
+  bool missing_sensor_reported = false;
+  while (true) {
+    if (!init_sht40_bus()) {
+      vTaskDelay(pdMS_TO_TICKS(5000));
+      continue;
+    }
+
+    if (sht40_device == nullptr && !connect_sht40()) {
+      if (!missing_sensor_reported) {
+        ESP_LOGW(TAG,
+                 "Chua tim thay SHT40; kiem tra 3.3V, GND, SDA GPIO4, SCL GPIO5");
+        missing_sensor_reported = true;
+      }
+      vTaskDelay(pdMS_TO_TICKS(DSF_SHT40_READ_INTERVAL_MS));
+      continue;
+    }
+    missing_sensor_reported = false;
+
+    const uint8_t command = 0xFD;
+    uint8_t response[6] = {};
+    esp_err_t error =
+        i2c_master_transmit(sht40_device, &command, sizeof(command), 100);
+    if (error == ESP_OK) {
+      vTaskDelay(pdMS_TO_TICKS(10));
+      error = i2c_master_receive(sht40_device, response, sizeof(response), 100);
+    }
+
+    if (error != ESP_OK) {
+      ESP_LOGW(TAG, "Doc SHT40 that bai: %s; se thu ket noi lai",
+               esp_err_to_name(error));
+      i2c_master_bus_rm_device(sht40_device);
+      sht40_device = nullptr;
+      missing_sensor_reported = true;
+      vTaskDelay(pdMS_TO_TICKS(DSF_SHT40_READ_INTERVAL_MS));
+      continue;
+    }
+
+    float temperature_c = 0;
+    float humidity_percent = 0;
+    if (!dsf_sht40::decodeMeasurement(response, temperature_c,
+                                      humidity_percent)) {
+      ESP_LOGW(TAG, "SHT40 tra CRC khong hop le; bo qua mau nay");
+      vTaskDelay(pdMS_TO_TICKS(DSF_SHT40_READ_INTERVAL_MS));
+      continue;
+    }
+
+    publish_air_reading(temperature_c, humidity_percent);
+    vTaskDelay(pdMS_TO_TICKS(DSF_SHT40_READ_INTERVAL_MS));
   }
 }
 
@@ -1008,8 +1155,9 @@ uint32_t milliseconds_since(TickType_t start) {
 }
 
 dsf_sample_change::Snapshot to_change_snapshot(
-    const SensorReading &reading) {
+    const SensorReading &reading, bool soil_fresh, bool air_fresh) {
   dsf_sample_change::Snapshot snapshot{};
+  snapshot.has_soil = soil_fresh;
   snapshot.moisture_percent = reading.moisture_percent;
   snapshot.temperature_c = reading.temperature_c;
   snapshot.ec_us_cm = reading.ec_us_cm;
@@ -1017,6 +1165,9 @@ dsf_sample_change::Snapshot to_change_snapshot(
   snapshot.nitrogen_mg_kg = reading.nitrogen_mg_kg;
   snapshot.phosphorus_mg_kg = reading.phosphorus_mg_kg;
   snapshot.potassium_mg_kg = reading.potassium_mg_kg;
+  snapshot.has_air = air_fresh;
+  snapshot.air_temperature_c = reading.air_temperature_c;
+  snapshot.air_humidity_percent = reading.air_humidity_percent;
   return snapshot;
 }
 
@@ -1052,10 +1203,17 @@ void wifi_upload_task(void *) {
     current_reading = latest_reading;
     xSemaphoreGive(reading_mutex);
 
+    const bool soil_fresh = current_reading.valid &&
+        milliseconds_since(current_reading.soil_updated_at) <=
+            DSF_SOIL_READING_MAX_AGE_MS;
+    const bool air_fresh = current_reading.has_air_reading &&
+        milliseconds_since(current_reading.air_updated_at) <=
+            DSF_SHT40_MAX_AGE_MS;
     const dsf_sample_change::Snapshot snapshot =
-        to_change_snapshot(current_reading);
+        to_change_snapshot(current_reading, soil_fresh, air_fresh);
+    const bool has_fresh_sensor_data = soil_fresh || air_fresh;
     bool stable_change_detected = false;
-    if (current_reading.valid &&
+    if (has_fresh_sensor_data &&
         current_reading.sequence != last_processed_reading_sequence) {
       last_processed_reading_sequence = current_reading.sequence;
       stable_change_detected = change_policy.observe(snapshot);
@@ -1063,7 +1221,7 @@ void wifi_upload_task(void *) {
 
     const TickType_t now = xTaskGetTickCount();
     const bool fresh_reading =
-        current_reading.valid &&
+        has_fresh_sensor_data &&
         current_reading.sequence != last_captured_reading_sequence;
     const bool heartbeat_due =
         milliseconds_until(next_heartbeat_at) == 0;
@@ -1086,6 +1244,7 @@ void wifi_upload_task(void *) {
       bool stored = false;
       if (next_sample_sequence(sequence)) {
         dsf_sample_spool::SensorSample sample{};
+        sample.has_soil = snapshot.has_soil;
         sample.moisture_percent = current_reading.moisture_percent;
         sample.temperature_c = current_reading.temperature_c;
         sample.ph = current_reading.ph;
@@ -1094,7 +1253,11 @@ void wifi_upload_task(void *) {
         sample.phosphorus_mg_kg = current_reading.phosphorus_mg_kg;
         sample.potassium_mg_kg = current_reading.potassium_mg_kg;
         sample.fertility = current_reading.fertility;
-        sample.has_fertility = current_reading.has_fertility;
+        sample.has_fertility =
+            snapshot.has_soil && current_reading.has_fertility;
+        sample.has_air = snapshot.has_air;
+        sample.air_temperature_c = current_reading.air_temperature_c;
+        sample.air_humidity_percent = current_reading.air_humidity_percent;
         const uint64_t recorded_at = current_utc_seconds();
         if (recorded_at == 0) {
           ESP_LOGW(TAG, "Chua dong bo gio; mau se dung thoi diem may chu nhan");
@@ -1276,6 +1439,8 @@ extern "C" void app_main() {
 
   configASSERT(xTaskCreate(modbus_poll_task, "modbus_poll", 4096, nullptr,
                            10, nullptr) == pdPASS);
+  configASSERT(xTaskCreate(sht40_read_task, "sht40_read", 4096, nullptr,
+                           9, nullptr) == pdPASS);
   configASSERT(xTaskCreate(wifi_upload_task, "wifi_upload", 8192, nullptr,
                            8, nullptr) == pdPASS);
 
