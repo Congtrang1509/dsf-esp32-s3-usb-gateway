@@ -908,57 +908,120 @@ bool get_form_field(const std::string &body, const char *field,
 constexpr char PROVISIONING_PAGE[] = R"html(
 <!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#064e3b">
-<title>Cấu hình Durian Smart Sensor</title>
+<meta name="theme-color" content="#f0fdf4">
+<title>Cấu hình Wi-Fi | Durian Smart Farm</title>
 <style>
-*{box-sizing:border-box}html,body{margin:0;min-height:100%;font-family:Arial,sans-serif}
-body{min-height:100vh;padding:238px 16px 28px;background:#dcefdc url('/background.jpg')
-center top/cover fixed no-repeat;color:#fff}
-.panel{max-width:480px;margin:0 auto;padding:20px;border:1px solid rgba(255,255,255,.3);
-border-radius:18px;background:rgba(3,31,19,.92);box-shadow:0 16px 48px rgba(0,0,0,.48);
-backdrop-filter:blur(5px)}
-.eyebrow{margin:0 0 5px;color:#86efac;font-size:12px;font-weight:800;letter-spacing:.12em;
-text-transform:uppercase}.title{margin:0;font-size:24px;line-height:1.2;color:#fff}
-.subtitle{margin:8px 0 16px;color:#d1fae5;font-size:14px;line-height:1.5}
-.note{padding:12px 13px;border:1px solid rgba(134,239,172,.35);border-radius:10px;
-background:rgba(6,78,59,.72);color:#ecfdf5;font-size:13px;line-height:1.5}
-label{display:block;margin-top:16px;color:#fff;font-size:14px;font-weight:700}
-.hint{display:block;margin-top:4px;color:#a7f3d0;font-size:11px;font-weight:400}
-input{display:block;width:100%;margin-top:7px;padding:13px 12px;border:2px solid #d1fae5;
-border-radius:10px;background:#fff;color:#10251a;font-size:16px;outline:none}
-input:focus{border-color:#4ade80;box-shadow:0 0 0 3px rgba(74,222,128,.24)}
-input::placeholder{color:#64748b}input[readonly]{border-color:#86efac;background:#ecfdf5;
-color:#065f46;font-weight:700}
-button{width:100%;margin-top:22px;padding:14px;border:0;border-radius:10px;
-background:#22c55e;color:#062d19;font-size:16px;font-weight:800;box-shadow:0 4px 0 #15803d}
-button:active{transform:translateY(2px);box-shadow:0 2px 0 #15803d}
-.privacy{margin:14px 0 0;color:#bbf7d0;font-size:11px;line-height:1.45;text-align:center}
-@media(max-height:760px){body{padding-top:190px;background-position:center top}.panel{padding:17px}}
-</style></head><body><main class="panel">
-<p class="eyebrow">Durian Smart Sensor 8 in 1</p>
-<h1 class="title">Cấu hình kết nối vườn</h1>
-<p class="subtitle">Nhập Wi-Fi tại vườn để thiết bị tự động gửi dữ liệu lên Durian Smart Farm.</p>
-<div class="note" id="setup-note">Thiết bị chỉ cần cấu hình một lần. Thông tin được lưu an toàn trong gateway.</div>
-<form method="post" action="/save">
-<label for="ssid">Tên Wi-Fi của vườn
-<span class="hint">Chọn đúng mạng Wi-Fi có Internet tại vị trí đặt cảm biến.</span></label>
-<input id="ssid" name="ssid" maxlength="32" required autocomplete="off" placeholder="Ví dụ: WiFi Vuon Sau Rieng">
-<label for="password">Mật khẩu Wi-Fi
-<span class="hint">Để trống nếu mạng Wi-Fi không có mật khẩu.</span></label>
-<input id="password" name="password" type="password" maxlength="64" autocomplete="off" placeholder="Nhập mật khẩu Wi-Fi">
-<label for="api-key">Mã kết nối thiết bị
-<span class="hint">Mã này được tự động điền khi cấu hình từ tem QR.</span></label>
-<input id="api-key" name="api_key" maxlength="64" required autocomplete="off" placeholder="Mã API của thiết bị">
-<button type="submit">Lưu cấu hình và kết nối</button></form>
-<p class="privacy">Gateway chỉ sử dụng thông tin này để kết nối Wi-Fi và gửi dữ liệu cảm biến của vườn.</p>
+:root{
+  --background:#f0fdf4;--foreground:#052e16;--card:#fff;
+  --primary:#059669;--primary-foreground:#ecfdf5;--muted:#d1fae5;
+  --muted-foreground:#065f46;--border:#a7f3d0;--input:#a7f3d0;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;font-family:Arial,sans-serif}
+body{min-height:100vh;padding:26px 16px 28px;background:var(--background);color:var(--foreground)}
+.wrap{width:100%;max-width:430px;margin:0 auto}
+.brand{display:flex;align-items:center;gap:11px;min-height:44px}
+.brand-mark{display:grid;width:44px;height:44px;flex:none;place-items:center;
+  border-radius:13px;background:var(--muted);color:var(--primary)}
+.brand-copy{min-width:0}
+.brand-name{margin:0;font-size:14px;font-weight:700;letter-spacing:-.01em}
+.brand-subtitle{margin:3px 0 0;color:var(--muted-foreground);font-size:12px}
+.status{display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:6px 10px;
+  border-radius:999px;background:var(--muted);color:var(--muted-foreground);
+  font-size:11px;font-weight:700;white-space:nowrap}
+.status-dot{width:7px;height:7px;border-radius:50%;background:var(--primary)}
+.panel{margin-top:22px;padding:20px;border:1px solid var(--border);border-radius:14px;
+  background:var(--card);box-shadow:0 2px 8px rgba(5,46,22,.06)}
+.section-label{display:flex;align-items:center;gap:8px;margin-bottom:13px;color:var(--primary);
+  font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase}
+.section-icon{display:grid;width:24px;height:24px;place-items:center;border-radius:7px;background:var(--muted)}
+h1{margin:0;font-size:24px;line-height:1.2;letter-spacing:-.035em}
+.subtitle{margin:8px 0 20px;color:var(--muted-foreground);font-size:14px;line-height:1.5}
+.field{margin-top:15px}
+.field:first-child{margin-top:0}
+.field-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+label{display:block;color:var(--foreground);font-size:13px;font-weight:700}
+.hint{display:block;margin-top:5px;color:var(--muted-foreground);font-size:11px;line-height:1.4}
+input{display:block;width:100%;height:46px;margin-top:7px;padding:0 12px;
+  border:1px solid var(--input);border-radius:9px;background:var(--card);color:var(--foreground);
+  font:400 15px Arial,sans-serif;outline:none}
+input::placeholder{color:#52715f}
+input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(5,150,105,.14)}
+input[readonly]{background:var(--background);color:var(--muted-foreground);font-weight:700}
+.qr-badge{display:none;align-items:center;gap:4px;color:var(--primary);font-size:10px;font-weight:700}
+.qr-badge.visible{display:inline-flex}
+.button{display:flex;width:100%;min-height:48px;align-items:center;justify-content:center;gap:9px;
+  margin-top:20px;padding:12px;border:1px solid var(--primary);border-radius:9px;
+  background:var(--primary);color:var(--primary-foreground);font-size:14px;font-weight:700}
+.button:focus-visible{outline:3px solid rgba(5,150,105,.24);outline-offset:2px}
+.button:active{background:#047857}
+.privacy{display:flex;align-items:flex-start;gap:9px;margin-top:15px;padding:11px;
+  border-radius:9px;background:var(--muted);color:var(--muted-foreground);
+  font-size:11px;line-height:1.45}
+.privacy svg{flex:none;margin-top:1px;color:var(--primary)}
+.footer{margin:14px 0 0;color:var(--muted-foreground);font-size:11px;line-height:1.45;text-align:center}
+@media(max-width:360px){body{padding:18px 12px 24px}.panel{padding:16px}h1{font-size:22px}}
+</style></head><body><div class="wrap">
+<header class="brand">
+  <div class="brand-mark" aria-hidden="true">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <path d="M5 9a11 11 0 0 1 14 0"/><path d="M8 12a6.5 6.5 0 0 1 8 0"/>
+      <path d="M10.5 15a2.5 2.5 0 0 1 3 0"/><path d="M12 19h.01"/>
+    </svg>
+  </div>
+  <div class="brand-copy"><p class="brand-name">Durian Smart Farm</p>
+    <p class="brand-subtitle">Gateway cảm biến 8 trong 1</p></div>
+  <span class="status"><span class="status-dot"></span>Cấu hình</span>
+</header>
+<main class="panel">
+  <div class="section-label"><span class="section-icon" aria-hidden="true">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/><path d="M12 14v3"/>
+    </svg></span>Thiết lập kết nối</div>
+  <h1>Kết nối Wi-Fi tại vườn</h1>
+  <p class="subtitle">Chọn mạng Wi-Fi 2.4 GHz có Internet để gateway gửi số đo lên hệ thống.</p>
+  <form method="post" action="/save">
+    <div class="field">
+      <label for="ssid">Tên Wi-Fi</label>
+      <input id="ssid" name="ssid" maxlength="32" required autocomplete="off" placeholder="Ví dụ: WiFi Vuon Sau Rieng">
+    </div>
+    <div class="field">
+      <label for="password">Mật khẩu Wi-Fi</label>
+      <input id="password" name="password" type="password" maxlength="64" autocomplete="off" placeholder="Để trống nếu mạng không có mật khẩu">
+    </div>
+    <div class="field">
+      <div class="field-heading"><label for="api-key">Mã kết nối thiết bị</label>
+        <span id="qr-badge" class="qr-badge">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3z"/><path d="M14 14h3v3h-3zM20 14v2M17 20h4M20 18v3"/>
+          </svg>Đã nhận từ QR
+        </span>
+      </div>
+      <input id="api-key" name="api_key" maxlength="64" required autocomplete="off" placeholder="Tự điền khi mở từ tem QR">
+      <span class="hint">Mã trên tem QR được giữ nguyên; không cần nhập lại.</span>
+    </div>
+    <button class="button" type="submit">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <path d="M5 9a11 11 0 0 1 14 0"/><path d="M8 12a6.5 6.5 0 0 1 8 0"/>
+        <path d="M10.5 15a2.5 2.5 0 0 1 3 0"/><path d="M12 19h.01"/>
+      </svg>Lưu cấu hình và kết nối
+    </button>
+  </form>
+  <div class="privacy">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11z"/><path d="m9 12 2 2 4-4"/>
+    </svg>
+    <span>Thông tin được lưu trong gateway và chỉ dùng để kết nối Wi-Fi, gửi dữ liệu cảm biến của vườn.</span>
+  </div>
 </main>
+<p class="footer">Có thể cấu hình lại bằng cách kết nối vào Wi-Fi của gateway.</p>
+</div>
 <script>
 const key=new URLSearchParams(location.search).get("api_key");
 if(key&&/^[A-Za-z0-9_-]{4,64}$/.test(key)){
   const input=document.getElementById("api-key");
   input.value=key;input.readOnly=true;
-  document.getElementById("setup-note").textContent=
-    "Đã nhận mã thiết bị từ tem QR. Bạn chỉ cần nhập tên và mật khẩu Wi-Fi của vườn.";
+  document.getElementById("qr-badge").classList.add("visible");
 }
 </script></body></html>
 )html";
