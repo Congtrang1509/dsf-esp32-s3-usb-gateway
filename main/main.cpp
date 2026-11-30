@@ -36,10 +36,12 @@
 #include "usb/vcp_ftdi.h"
 
 #include "gateway_config.h"
+#include "gateway_ble_sample.h"
 #include "gateway_live_sample.h"
 #include "sample_change_policy.h"
 #include "sample_spool.h"
 #include "sht40_protocol.h"
+#include "soil_modbus_registers.h"
 
 extern "C" {
 extern const uint8_t provisioning_bg_start[] asm("_binary_provisioning_bg_jpg_start");
@@ -132,7 +134,7 @@ SensorReading latest_reading;
 volatile uint8_t detected_register_count = 0;
 
 // Một số cảm biến JXBS-3001 không có 7 thanh ghi liền nhau:
-// block 0x0000/4 chứa ẩm, nhiệt độ, EC, pH và block 0x001E/3 chứa N/P/K.
+// block 0x0000/4 chứa nhiệt độ, ẩm, EC, pH và block 0x001E/3 chứa N/P/K.
 // Hai cờ này chỉ được dùng trong callback USB, sau đó ghép thành một reading.
 SensorReading split_reading;
 bool split_environment_received = false;
@@ -407,10 +409,13 @@ ModbusFrameKind parse_modbus_frame(const uint8_t *frame, size_t length,
 
   out = SensorReading{};
   // Register order used by the supported probes is:
-  // moisture, temperature, EC, pH, N, P, K, fertility.
+  // temperature, moisture, EC, pH, N, P, K, fertility.
   if (byte_count >= 0x08) {
-    out.moisture_percent = read_register(frame, 0) / 10.0F;
-    out.temperature_c = static_cast<int16_t>(read_register(frame, 1)) / 10.0F;
+    const dsf_soil_modbus::EnvironmentReading environment =
+        dsf_soil_modbus::decodeEnvironment(read_register(frame, 0),
+                                           read_register(frame, 1));
+    out.temperature_c = environment.temperature_c;
+    out.moisture_percent = environment.moisture_percent;
     out.ec_us_cm = read_register(frame, 2);
     out.ph = read_register(frame, 3) / 10.0F;
   }
@@ -458,20 +463,25 @@ ModbusFrameKind parse_modbus_frame(const uint8_t *frame, size_t length,
 }
 
 void reading_to_ble_json(const SensorReading &reading, char *out, size_t capacity) {
-  std::snprintf(
-      out,
-      capacity,
-      "{\"temperature\":%.1f,\"moisture\":%.1f,\"ec\":%u,"
-      "\"ph\":%.1f,\"nitrogen\":%u,\"phosphorus\":%u,"
-      "\"potassium\":%u,\"fertility\":%u}\n",
-      reading.temperature_c,
-      reading.moisture_percent,
-      reading.ec_us_cm,
-      reading.ph,
-      reading.nitrogen_mg_kg,
-      reading.phosphorus_mg_kg,
-      reading.potassium_mg_kg,
-      reading.fertility);
+  dsf_gateway_ble::Sample sample{};
+  sample.temperature_c = reading.temperature_c;
+  sample.moisture_percent = reading.moisture_percent;
+  sample.ec_us_cm = reading.ec_us_cm;
+  sample.ph = reading.ph;
+  sample.nitrogen_mg_kg = reading.nitrogen_mg_kg;
+  sample.phosphorus_mg_kg = reading.phosphorus_mg_kg;
+  sample.potassium_mg_kg = reading.potassium_mg_kg;
+  sample.fertility = reading.fertility;
+  sample.has_air =
+      reading.has_air_reading &&
+      static_cast<uint32_t>(xTaskGetTickCount() - reading.air_updated_at) *
+              portTICK_PERIOD_MS <=
+          DSF_SHT40_MAX_AGE_MS;
+  sample.air_temperature_c = reading.air_temperature_c;
+  sample.air_humidity_percent = reading.air_humidity_percent;
+  if (!dsf_gateway_ble::serialize(sample, out, capacity)) {
+    ESP_LOGW(TAG, "Khong tao duoc JSON BLE cho mau gateway");
+  }
 }
 
 bool reading_to_server_json(const dsf_sample_spool::QueuedSample &reading,
