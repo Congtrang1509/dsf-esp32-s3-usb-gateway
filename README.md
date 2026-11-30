@@ -22,6 +22,12 @@ Firmware thực hiện đồng thời:
 7. Đọc thêm SHT40 I²C để ghi nhiệt độ và độ ẩm không khí trong tán cây, độc lập
    với các chỉ số đất từ cảm biến USB.
 
+Với cảm biến đất đang hỗ trợ, thanh ghi đầu tiên là nhiệt độ đất có dấu (0,1 °C),
+thanh ghi thứ hai là độ ẩm đất (0,1%). Gateway phát hai giá trị này lần lượt
+thành `temperature` và `moisture`. SHT40 đo **không khí trong tán cây**, không
+đo nhiệt độ bề mặt cành; số đo xuất hiện thành `airTemperature` và `airHumidity`
+khi đầu dò SHT40 được nhận.
+
 ## 1. Phần mềm cần cài
 
 - Visual Studio Code
@@ -172,6 +178,11 @@ Da gui du lieu len Durian Smart Farm (HTTP 200)
 
 Gateway tự phát JSON sau mỗi khung Modbus hợp lệ, nên Sensor App không cần cắm
 cáp vào cảm biến.
+
+Nếu dùng đầu dò SHT40, nối đỏ vào 3.3 V, đen vào GND, xanh SDA vào GPIO4 và
+vàng SCL vào GPIO5; không cấp 5 V cho SHT40. Log `SHT40 #...` xác nhận đã có
+số đo không khí tán cây; trong JSON `Reading #...`, `airTemperature` và
+`airHumidity` sẽ là `null` nếu chưa có số đo mới.
 
 Đây là **BLE Nordic UART**, không phải Bluetooth Classic. Vì vậy thiết bị có thể
 không xuất hiện trong danh sách ghép đôi Bluetooth thông thường của Android/iOS.
